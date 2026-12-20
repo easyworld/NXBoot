@@ -600,99 +600,248 @@ extern const char *hk_apply(const u8*,u32,u32,u32);
 extern void component_page9(void);
 extern void wifi_back11(void);
 extern const char *nx_apply(const u8*,u32,u32,u32);
-#define CP_PATH (component9==3?"nxwifi/self10.part":component9?"nxwifi/hekate9.part":"nxwifi/stable7.part")
-#define CP_TOTAL W->total
-#define CP_MEM ((u8*)0xA0800000)
+extern unsigned installed11(unsigned),revision9(void);
+extern int refresh12(void),install_ok9(unsigned,unsigned,unsigned);
+extern int nx_success12(void),hk_success12(void),self_success12(void);
+extern void status7(const char*);
+extern void self_version12(unsigned);
+
+static const char *const files12[]={"Atmosphere","Hekate","NX Boot","兼容性数据"};
+static const unsigned order12[]={1,0,2};
+static unsigned ui12(unsigned slot){return slot==2?3:slot;}
+static unsigned slot12(unsigned c){return c==3?2:c;}
+static unsigned word12(const volatile u8*p){
+    return p[0]|p[1]<<8|p[2]<<16|(unsigned)p[3]<<24;
+}
+static const volatile u8 *entry12(unsigned i){return W->catalog+16+296*i;}
+static const char *const checkpoints12[]={"nxwifi/stable7.part","nxwifi/hekate9.part","nxwifi/self10.part"};
+typedef struct {unsigned size,owned,error,resets;} checkpoint12;
+static checkpoint12 cp12[3];
+static unsigned focus12(void){return component9==WIFI_BATCH?(W->active12<3?W->active12:0):component9==2?0:slot12(component9);}
+#define cp_size (cp12[focus12()].size)
+#define cp_error (cp12[focus12()].error)
 #define CP_BLOCK 262144u
-static char cp_tag[64]="NXWIFI7";
-static u32 cp_size;
-static int cp_error,cp_owned;
-static u32 seen_resets;
-static void cp_load(void){
-    seen_resets=0;
-    cp_size=0;cp_error=cp_owned=0;
-    if(!g_sd_ok||sd_mount()){cp_error=1;return;}
+static const char *saved;
+static u8 *storage12(unsigned i){return WIFI_ZIP(component9==WIFI_BATCH?i:0);}
+
+static void cp_load(unsigned i){
+    checkpoint12 *cp=cp12+i;
+    if(!g_sd_ok||sd_mount()){cp->error=1;return;}
     FIL file;UINT got=0;char tag[64];
-    FRESULT r=f_open(&file,CP_PATH,FA_READ);
+    FRESULT r=f_open(&file,checkpoints12[i],FA_READ);
     if(r==FR_NO_FILE)return;
-    if(r!=FR_OK){cp_error=1;return;}
-    u32 size=0;
-    int ok=f_size(&file)>=64 && f_size(&file)<8*1024*1024+64 &&
-        f_read(&file,tag,64,&got)==FR_OK && got==64 && !memcmp(tag,cp_tag,8);
+    if(r!=FR_OK){cp->error=1;return;}
+    unsigned size=0;
+    int ok=f_size(&file)>=64 && f_size(&file)<WIFI_ZIP_SLOT+64 &&
+        f_read(&file,tag,64,&got)==FR_OK && got==64 && !memcmp(tag,"NXWIFI7",8);
     if(ok){
         size=f_size(&file)-64;
-        ok=f_read(&file,CP_MEM,size,&got)==FR_OK&&got==size;
+        ok=f_read(&file,storage12(i),size,&got)==FR_OK&&got==size;
     }
-    if(f_close(&file)!=FR_OK||!ok){cp_error=1;return;}
-    memcpy((void*)W->previous,tag+8,32);
-    cp_owned=1;
-    W->count=W->committed=cp_size=size;
+    if(f_close(&file)!=FR_OK||!ok){cp->error=1;return;}
+    cp->owned=1;cp->size=size;
+    if(component9==WIFI_BATCH){
+        memcpy((void*)W->file12[i].previous,tag+8,32);
+        W->file12[i].prefix=size;
+    }else{
+        memcpy((void*)W->previous,tag+8,32);
+        W->count=W->committed=size;
+    }
 }
-static void cp_save(int final){
-    if(component9==2||!W->join_req||cp_error||W->invalid||!W->total||W->release<2||W->release>3)return;
-    memcpy(cp_tag+8,(const void*)W->digest,32);
-    u32 end=W->committed;
-    if(end>=CP_TOTAL)end=CP_TOTAL-1;
+static void cp_clear(unsigned i){
+    checkpoint12 *cp=cp12+i;
+    if(cp->owned && f_unlink(checkpoints12[i])==FR_OK)cp->size=cp->owned=0;
+}
+static void cp_save(unsigned i,int final){
+    int batch=component9==WIFI_BATCH;
+    if(batch&&!(W->want12&(1u<<i)))return;
+    checkpoint12 *cp=cp12+i;
+    unsigned total=batch?word12(entry12(i)+4):W->total;
+    unsigned resets=batch?W->file12[i].resets:W->resets;
+    int invalid=batch?W->file12[i].invalid:W->invalid;
+    if(cp->resets!=resets||invalid){
+        cp->resets=resets;cp_clear(i);
+        if(cp->owned)cp->error=1;
+    }
+    if(invalid||cp->error||!total||total>WIFI_ZIP_SLOT||W->release!=2)return;
+    unsigned end=batch?W->file12[i].committed:W->committed;
+    if(end>=total)end=total-1;
     if(!final)end=end/CP_BLOCK*CP_BLOCK;
-    if(end<=cp_size)return;
+    if(end<=cp->size)return;
+    char tag[64]="NXWIFI7";
+    memcpy(tag+8,(const void*)(batch?entry12(i)+8:W->digest),32);
     FIL file;UINT n=0;
-    if(f_open(&file,CP_PATH,FA_WRITE|(cp_owned?FA_OPEN_EXISTING:FA_CREATE_NEW))!=FR_OK){
-        cp_error=1;return;
+    if(f_open(&file,checkpoints12[i],FA_WRITE|(cp->owned?FA_OPEN_EXISTING:FA_CREATE_NEW))!=FR_OK){
+        cp->error=1;return;
     }
     int ok;
-    if(!cp_owned)ok=f_write(&file,cp_tag,64,&n)==FR_OK&&n==64;
-    else ok=f_size(&file)==cp_size+64 && f_lseek(&file,cp_size+64)==FR_OK;
-    if(ok)ok=f_write(&file,CP_MEM+cp_size,end-cp_size,&n)==FR_OK&&n==end-cp_size;
-    if(f_close(&file)!=FR_OK||!ok){cp_error=1;return;}
-    cp_size=end;cp_owned=1;
+    if(!cp->owned)ok=f_write(&file,tag,64,&n)==FR_OK&&n==64;
+    else ok=f_size(&file)==cp->size+64 && f_lseek(&file,cp->size+64)==FR_OK;
+    if(ok)ok=f_write(&file,storage12(i)+cp->size,end-cp->size,&n)==FR_OK&&n==end-cp->size;
+    if(f_close(&file)!=FR_OK||!ok){cp->error=1;return;}
+    cp->size=end;cp->owned=1;
 }
-static void cp_clear(void){
-    if(cp_owned && f_unlink(CP_PATH)==FR_OK){cp_size=0;cp_owned=0;}
+static void checkpoint_all12(int final){
+    if(!W->join_req||component9==2)return;
+    if(component9==WIFI_BATCH){
+        for(unsigned i=0;i<3;i++)cp_save(i,final);
+    }else cp_save(slot12(component9),final);
+}
+static void init_files12(void){
+    memset(cp12,0,sizeof cp12);
+    if(component9==WIFI_BATCH){
+        for(unsigned i=0;i<3;i++){
+            W->file12[i].installed=installed11(ui12(i));
+            if(W->file12[i].installed)cp_load(i);
+        }
+    }else if(component9!=2)cp_load(slot12(component9));
 }
 
-static const char *saved;
-static void check_reset(void){
-    if(W->join_req&&seen_resets!=W->resets){
-        seen_resets=W->resets;cp_clear();
-        if(cp_owned)cp_error=1;
-    }
-}
-static const char *save_zip(void){
-    if(component9==2)return db_install9((const u8*)W->catalog+904,W->count);
-    const u8 *expected=(const u8*)W->digest;
-    char path[80];unsigned v=W->version;
-    s_printf(path,component9==3?"nxwifi/nxboot-%d.%d.%d.zip":component9?"nxwifi/hekate-%d.%d.%d.zip":"nxwifi/ams-%d.%d.%d.zip",v>>24,(v>>16)&255,(v>>8)&255);
-    const char *part=component9==3?"nxwifi/self10.tmp":component9?"nxwifi/hk9.tmp":"nxwifi/ams7.tmp";
-    if(!W->total||W->total>8388608||W->release<2||W->release>3)return "Bad release";
+static const char *store12(unsigned component,u8 *data,u32 total,u32 v,const u8 *expected){
+    char path[80];
+    s_printf(path,component==3?"nxwifi/nxboot-%d.%d.%d.zip":component?"nxwifi/hekate-%d.%d.%d.zip":"nxwifi/ams-%d.%d.%d.zip",v>>24,(v>>16)&255,(v>>8)&255);
+    char part[96];
+    if(!total||total>8388608||W->release<2||W->release>3)return "Bad release";
     FIL f; UINT bw=0;
-    u8 *data=(u8*)0xA0800000;
     u8 sha[32] __attribute__((aligned(16)));
-    if(W->count!=W->total || se_sha_hash_256_oneshot(sha,data,W->total) || memcmp(sha,expected,32))
+    if(se_sha_hash_256_oneshot(sha,data,total) || memcmp(sha,expected,32))
         return "RAM hash failed";
     if(!g_sd_ok || sd_mount())return "SD mount failed";
     FILINFO info;
     FRESULT existing=f_stat(path,&info);
-    if(existing==FR_OK&&info.fsize==W->total){
+    if(existing==FR_OK&&info.fsize==total){
         if(f_open(&f,path,FA_READ)!=FR_OK)return "ZIP open failed";
-        if(f_read(&f,data,W->total,&bw)!=FR_OK||bw!=W->total){f_close(&f);return "ZIP read failed";}
-        if(f_close(&f)!=FR_OK||se_sha_hash_256_oneshot(sha,data,W->total)||memcmp(sha,expected,32))return "Move conflicting ZIP";
+        if(f_read(&f,data,total,&bw)!=FR_OK||bw!=total){f_close(&f);return "ZIP read failed";}
+        if(f_close(&f)!=FR_OK||se_sha_hash_256_oneshot(sha,data,total)||memcmp(sha,expected,32))return "Move conflicting ZIP";
         goto verified;
     }
     if(existing!=FR_NO_FILE)return "ZIP conflict or SD error";
-    if(f_open(&f,part,FA_WRITE|FA_CREATE_NEW)!=FR_OK)return "TMP exists or SD error";
-    int err=f_write(&f,data,W->total,&bw);
-    if(f_close(&f)!=FR_OK||err||bw!=W->total)return "SD write failed";
+    /* Leave incomplete files alone after a power cut. Never truncate an
+     * existing user file or let a stale temporary name block every retry. */
+    unsigned seq=0;
+    for(;;){
+        s_printf(part,"%s.%d.tmp",path,seq);
+        FRESULT r=f_open(&f,part,FA_WRITE|FA_CREATE_NEW);
+        if(r==FR_OK)break;
+        if(r!=FR_EXIST||++seq==32)return "TMP exists or SD error";
+    }
+    int err=f_write(&f,data,total,&bw);
+    if(f_close(&f)!=FR_OK||err||bw!=total)return "SD write failed";
     if(f_open(&f,part,FA_READ)!=FR_OK)return "SD reopen failed";
-    memset(data,0,W->total);
-    err=f_read(&f,data,W->total,&bw);
-    if(f_close(&f)!=FR_OK||err||bw!=W->total||se_sha_hash_256_oneshot(sha,data,W->total)||memcmp(sha,expected,32))
+    memset(data,0,total);
+    err=f_read(&f,data,total,&bw);
+    if(f_close(&f)!=FR_OK||err||bw!=total||se_sha_hash_256_oneshot(sha,data,total)||memcmp(sha,expected,32))
         return "SD readback failed";
     if(f_rename(part,path)!=FR_OK)return "SD rename failed";
 verified:
-    cp_clear();
-
-    return nx_install?(component9==3?self_apply:component9?hk_apply:nx_apply)(data,W->total,v,nx_required):"已保存到 nxwifi";
+    return NULL;
 }
+static const char *save_zip(void){
+    if(component9==2)return db_install9((const u8*)W->catalog+904,W->count);
+    if(W->count!=W->total)return "Incomplete download";
+    u8 *data=WIFI_ZIP(0);
+    const char *err=store12(component9,data,W->total,W->version,(const u8*)W->digest);
+    if(err)return err;
+    cp_clear(slot12(component9));
+    if(!nx_install)return "已保存到 nxwifi";
+    const char *note=(component9==3?self_apply:component9?hk_apply:nx_apply)(data,W->total,W->version,nx_required);
+    if(component9==3&&self_success12())self_version12(W->version);
+    return note;
+}
+/* No writes to installed applications until every selected archive has
+ * passed both RAM verification and an SD readback. Journals are per app. */
+enum result12 {WAIT12, CURRENT12, CHANGED12, ABSENT12, UNSURE12, FAIL12, SKIP12};
+static unsigned result12[4];
+static const char *const labels12[]={"未安装更新","无需更新","已更新","未识别，已跳过","兼容性待确认","更新失败","已跳过"};
+static int failed12;
+static const char *problem12(unsigned i){
+    failed12=1;result12[i]=FAIL12;
+    return "更新未全部完成。请重启后重试，已完成的项目会保留。";
+}
+static const char *save_batch12(int accepted){
+    unsigned changed=0,skipped=0,ready=0;
+    const u8 *cat=(const u8*)W->catalog;
+    if(!accepted||W->catlen<1080||W->catlen>sizeof W->catalog||
+       W->want12>7||W->done12!=W->want12){
+        failed12=1;
+        return "更新信息验证失败，未安装软件。";
+    }
+    unsigned rev=word12(cat+908),before=revision9();
+    if(!rev)return problem12(3);
+    if(rev>before){
+        status7("正在更新兼容性数据，请勿断电。");
+        db_install9(cat+904,W->catlen-968);
+        if(revision9()!=rev)return problem12(3);
+        changed++;result12[3]=CHANGED12;
+    }else result12[3]=CURRENT12;
+    /* Re-identify all targets under the new rules before compatibility
+     * checks. Never carry an old target range into a newer database. */
+    if(!refresh12()||revision9()<rev){
+        failed12=1;
+        return "请检查 SD 卡并重启，未安装软件。";
+    }
+    for(unsigned i=0;i<3;i++){
+        unsigned version=word12(entry12(i)),size=word12(entry12(i)+4);
+        unsigned local=installed11(ui12(i));
+        if(local!=W->file12[i].installed || !version ||
+           !!(W->want12&(1u<<i))!=(local&&version>local))return problem12(i);
+        if(!local){result12[i]=ABSENT12;skipped++;continue;}
+        if(version<=local){result12[i]=CURRENT12;continue;}
+        if(i!=2&&!install_ok9(i,version,0)){
+            result12[i]=UNSURE12;skipped++;continue;
+        }
+        if(!size||size>WIFI_ZIP_SLOT||W->file12[i].committed!=size)return problem12(i);
+        status7("正在验证下载文件，请勿拔卡。");
+        if(store12(ui12(i),storage12(i),size,version,(const u8*)entry12(i)+8))
+            return problem12(i);
+        ready|=1u<<i;
+    }
+    for(unsigned k=0;k<3;k++){
+        unsigned i=order12[k];
+        if(!(ready&(1u<<i)))continue;
+        unsigned n=word12(entry12(i)+4),v=word12(entry12(i));
+        char note[128];
+        s_printf(note,"正在更新 %s，请勿断电。",files12[i]);status7(note);
+        (i==2?self_apply:i==1?hk_apply:nx_apply)(storage12(i),n,v,1);
+        if(!(i==2?self_success12:i==1?hk_success12:nx_success12)())return problem12(i);
+        if(i==2)self_version12(v);
+        cp_clear(i);changed++;result12[i]=CHANGED12;
+    }
+    if(changed&&ready)return skipped?"已更新可用项目，部分项目已跳过。请重启。":"更新完成，请重启。";
+    if(skipped)return "检查完成。已跳过未识别或兼容性待确认的项目。";
+    return changed?"兼容性数据已更新，软件无需更新。":"没有可用更新。";
+}
+static void batch_result12(void){
+    for(unsigned i=0;i<CX_N;i++){
+        char row[120];
+        if(i<4){
+            unsigned st=result12[i];
+            const char *col=st==FAIL12?GUI_HEX_FAIL:st==CHANGED12?GUI_HEX_OK:GUI_HEX_HINT;
+            const char *icon=st==FAIL12?ICON_FAIL:st==CURRENT12||st==CHANGED12?ICON_OK:ICON_INFO;
+            s_printf(row,"#%s %s#  %s",col,icon,files12[i]);
+            lv_label_set_text(s_cx_label[i],row);
+            s_printf(row,"#%s %s#",col,labels12[st]);
+            lv_label_set_text(s_cx_detail[i],row);
+        }else{
+            lv_label_set_text(s_cx_label[i],"");lv_label_set_text(s_cx_detail[i],"");
+        }
+    }
+    lv_bar_set_value(s_cx_bar,failed12?0:100);
+    lv_label_set_text(s_cx_pct,failed12?"--":"100%");
+    lv_label_set_text(s_cx_note,saved);
+    lv_label_set_text(lv_obj_get_child(s_cx_done,NULL),ICON_LEFT " 返回");
+    lv_obj_align(s_cx_done,NULL,LV_ALIGN_IN_BOTTOM_RIGHT,-CX_PAD,-CX_PAD);
+}
+static unsigned progress12(void){
+    unsigned sum=0,received=0;
+    for(unsigned i=0;i<3;i++)if(W->want12&(1u<<i)){
+        unsigned total=word12(entry12(i)+4),have=W->file12[i].committed;
+        if(total>WIFI_ZIP_SLOT||have>total)return 0;
+        sum+=total;received+=have;
+    }
+    return sum?received*100u/sum:0;
+}
+
 
 
 static const char *clock_source;
@@ -823,6 +972,7 @@ static void _cx_update(void)
 {
     if (!s_cx_up)
         return;
+    if(component9==WIFI_BATCH&&saved){batch_result12();return;}
     u32 reached = _cx_reached();
     if (s_running)
         s_cx_ran = true;
@@ -859,13 +1009,14 @@ static void _cx_update(void)
         _cx_detail(i, det);
         s_printf(out, "#%s %s#", st == CX_FAIL ? GUI_HEX_FAIL : GUI_HEX_HINT,
                  det);
-        lv_label_set_text(s_cx_detail[i], det[0]&&(expert11||st==CX_FAIL) ? out : "");
+        lv_label_set_text(s_cx_detail[i], det[0]&&expert11 ? out : "");
     }
 
 
     char buf[180];
     u32 total=W->total, bytes=W->count;
     u32 progress=total && total<=8388608 && bytes<=total ? bytes*100u/total : 0;
+    if(component9==WIFI_BATCH)progress=progress12();
     lv_bar_set_value(s_cx_bar,progress);
     if(reached<5||!total)strcpy(buf,"--");
     else s_printf(buf,"%d%%",progress);
@@ -874,7 +1025,11 @@ static void _cx_update(void)
     if(!over && reached>=5){
         const char *status=W->release==1?(component9==2?"检查版本":"检查更新"):cp_error?"RAM only":W->restart?"HTTP 200: full stream":W->resumed?"HTTP 206: resumed":"正在下载";
         s_printf(buf,"GitHub    %d KiB/s    %s",W->speed,status);
-        if(W->retries){char retry[32];s_printf(retry,"    Retry %d/4",W->retries);strcat(buf,retry);}
+        if(component9==WIFI_BATCH){
+            if(!W->want12)strcpy(buf,"正在检查更新...");
+            else s_printf(buf,"正在下载 %s    %d KiB/s",files12[focus12()],W->speed);
+        }
+        if(W->retries){char retry[48];s_printf(retry,"    重试 %d/4",W->retries);strcat(buf,retry);}
         lv_label_set_text(s_cx_note,buf);
     }
     if (over) {
@@ -898,8 +1053,10 @@ static void _cx_update(void)
         else
             s_printf(buf, "#" GUI_HEX_FAIL " Stopped at %s.#",
                      _step_name(W->step));
-        if(!expert11&&W->result!=WIFI_OK&&W->release!=5){
-          if(reached<3)strcpy(buf,"连接失败，请检查 Wi-Fi 密码或重试。");
+        if(!expert11&&!saved&&W->net_step!=WIFI_NET_REACHED&&W->release!=5){
+          if(W->release==4)strcpy(buf,"未能获取有效的更新信息，请稍后重试。");
+          else if(W->invalid)strcpy(buf,"下载文件未通过校验。未安装软件，请重试。");
+          else if(reached<3)strcpy(buf,"连接失败，请检查 Wi-Fi 密码或重试。");
           else strcpy(buf,"连接中断，请检查网络后重试。");
         }
         lv_label_set_text(s_cx_note, buf);
@@ -992,11 +1149,7 @@ static void _stop(void)
     if (s_running) {
         wifi_cpu0_stop();
         bpmp_mmu_maintenance(BPMP_MMU_MAINT_CLN_INV_WAY,false);
-        if(W->join_req){
-            check_reset();
-            if(W->invalid)cp_clear();
-            else if(W->net_step!=WIFI_NET_REACHED)cp_save(1);
-        }
+        if(W->net_step!=WIFI_NET_REACHED)checkpoint_all12(1);
         s_running = false;
     }
     if (s_clock_slow) {
@@ -1042,7 +1195,7 @@ static void _finish(void)
         else if(!W->join_req){
           s_printf(line,"找到 %d 个网络",W->nbss);
           lv_label_set_text(s_title,line);
-          lv_label_set_text(s_log,"选择右侧的网络并输入密码。\n\n连接后会自动检查版本。");
+          lv_label_set_text(s_log,"选择右侧的网络并输入密码。\n\n连接后自动检查并安装可用更新。\n\n请保持供电，不要拔卡。");
         }
         if (W->why[0])
             _log(GUI_HEX_WARN, ICON_WARN, (const char *)W->why);
@@ -1086,7 +1239,7 @@ static void _finish(void)
         gui_hide(s_off,true);
         lv_label_set_text(s_cx_note,"正在验证文件，请勿断电。");
         gui_refresh_now();
-        saved=accepted10?save_zip():"Catalog cache failed. No installation.";
+        saved=component9==WIFI_BATCH?save_batch12(accepted10):accepted10?save_zip():"Catalog cache failed. No installation.";
         gui_win_close_hide(false);
         _off_sync();
         lv_obj_set_hidden(s_cx_done,false);
@@ -1118,8 +1271,7 @@ static void _tick(void *param)
         if (s_last_step > WIFI_ST_ENUM)
             _log(GUI_HEX_HINT, ICON_INFO, _step_name(s_last_step));
     }
-    check_reset();
-    if(W->join_req && W->done!=WIFI_MBOX_DONE && W->committed>cp_size)cp_save(0);
+    if(W->done!=WIFI_MBOX_DONE)checkpoint_all12(0);
     _cx_update();
     if (W->done == WIFI_MBOX_DONE) {
         _finish();
@@ -1140,7 +1292,7 @@ static void _tick(void *param)
         _abort_card("CPU0 fault. Back to retry.");
         return;
     }
-    if (now - s_last_move > WIFI_STALL_MS || now - s_t0 > WIFI_CEILING_MS) {
+    if (now - s_last_move > WIFI_STALL_MS || now - s_t0 > (component9==WIFI_BATCH?2460000u:WIFI_CEILING_MS)) {
         if (W->magic == WIFI_MBOX_MAGIC)
             s_printf(line, "stalled: %s", _step_name(W->step));
         else
@@ -1216,7 +1368,7 @@ static void _run(void)
     } else {
         W->join_req=0;
     }
-    saved=NULL;
+    saved=NULL;failed12=0;memset(result12,0,sizeof result12);
     if(W->join_req){
         rtc_time_t rtc;get_tls_time(&rtc);
         s_printf(line,"%s %04d-%02d-%02d",clock_source,rtc.year,rtc.month,rtc.day);
@@ -1228,7 +1380,7 @@ static void _run(void)
         memcpy((void*)W->seed,seed,48);
         memcpy((void*)W->nonce,seed+48,32);
         memset(seed,0,sizeof seed);
-        if(component9!=2)cp_load();else{cp_size=cp_owned=cp_error=seen_resets=0;}
+        init_files12();
 
         if(cp_error)_log(GUI_HEX_WARN,ICON_WARN,"Checkpoint unavailable");
         if(cp_size){
@@ -1319,7 +1471,7 @@ static void _leave(void)
 
 void gui_wifi_scan(void)
 {
-    lv_obj_t *win = gui_named_window(component9==2?ICON_WIFI " 检查更新":nx_install?(component9==3?ICON_WIFI " 更新 NX Boot":component9?ICON_WIFI " 更新 Hekate":ICON_WIFI " 更新 Atmosphere"):ICON_WIFI " 下载文件",ICON_LEFT " 返回");
+    lv_obj_t *win = gui_named_window(component9==WIFI_BATCH?ICON_WIFI " 一键更新":component9==2?ICON_WIFI " 检查更新":nx_install?(component9==3?ICON_WIFI " 更新 NX Boot":component9?ICON_WIFI " 更新 Hekate":ICON_WIFI " 更新 Atmosphere"):ICON_WIFI " 下载文件",ICON_LEFT " 返回");
     gui_set_back(wifi_back11);
     gui_on_leave(_leave);
     s_btn = gui_win_btn(win, ICON_REFRESH " 搜索网络", _act_scan);
@@ -1332,7 +1484,7 @@ void gui_wifi_scan(void)
     s_log = gui_hint(win, GUI_COL1_W, "");
     lv_obj_set_pos(s_log, GUI_MARGIN, LIST_Y);
     lv_label_set_text(s_log,
-        component9==2?"点击右上角的搜索网络。\n\n连接 Wi-Fi 后会检查所有版本，自动更新兼容性数据。":nx_install?"请搜索并连接 Wi-Fi。\n\n连接成功后将自动安装，请勿断电。":"搜索并连接 Wi-Fi 后保存到 SD:/nxwifi。");
+        component9==WIFI_BATCH?"请搜索并连接 Wi-Fi。\n\n自动检查并安装可用更新。\n请保持供电，不要拔卡。":component9==2?"点击右上角的搜索网络。\n\n连接 Wi-Fi 后会检查所有版本，自动更新兼容性数据。":nx_install?"请搜索并连接 Wi-Fi。\n\n连接成功后将自动安装，请勿断电。":"搜索并连接 Wi-Fi 后保存到 SD:/nxwifi。");
     gui_divider(win, GUI_DIVIDER_X, GUI_TOP, GUI_CONTENT_H);
 
     s_title = gui_label(win, &gui_font_30, GUI_COL_TEXT,

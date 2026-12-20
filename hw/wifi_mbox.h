@@ -228,13 +228,25 @@ typedef struct {
     unsigned component;
     unsigned floor10,catlen;
     unsigned char catalog[5120];
+    /* Slot order is the signed catalog order: Atmosphere, Hekate, NX Boot.
+     * Each prefix is confined to that slot's buffer and release digest. */
+    struct {
+        unsigned installed, prefix;
+        unsigned char previous[32];
+        volatile unsigned committed, resets, invalid;
+    } file12[3];
+    volatile unsigned active12, want12, done12;
 } wifi_mbox_t;
+#define WIFI_BATCH 4u
+#define WIFI_ZIP_SLOT (8u*1024*1024)
+#define WIFI_ZIP_BASE 0xA0800000u
+#define WIFI_ZIP(i) ((unsigned char*)WIFI_ZIP_BASE+(i)*WIFI_ZIP_SLOT)
 
 /* The same bytes on both sides: checked with both compilers when this was
  * written, and held there so a field added on one side only fails the
  * build rather than reading the other side's data. */
 _Static_assert(sizeof(wifi_bss_t) == 48, "wifi_bss_t layout");
-_Static_assert(sizeof(wifi_mbox_t) == 12524, "wifi_mbox_t layout");
+_Static_assert(sizeof(wifi_mbox_t) == 12692, "wifi_mbox_t layout");
 _Static_assert(__builtin_offsetof(wifi_mbox_t, in_magic) == 7016,
                "wifi_mbox_t layout");
 _Static_assert(sizeof(wifi_mbox_t) <= 0x10000, "wifi_mbox_t past its 64 KiB");

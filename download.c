@@ -22,7 +22,7 @@
 extern void radio_poll(void);
 extern int radio_send(const unsigned char*,uint16_t,const unsigned char*,uint32_t);
 static struct netif nic;
-static uint32_t base,activity,random_state;
+static uint32_t base,activity,random_state,deadline12;
 static int failed;
 
 static unsigned generation;
@@ -35,7 +35,7 @@ uint32_t platform_rand(void){random_state^=random_state<<13;random_state^=random
 static void pump(void){
  radio_poll();sys_check_timeouts();
  W->elapsed=sys_now();
- if((sys_now()-activity>(W->phase<5?15000u:45000u))||sys_now()>600000)failed=1;
+ if((sys_now()-activity>(W->phase<5?15000u:45000u))||sys_now()>deadline12)failed=1;
 }
 void download_rx(const unsigned char*b,uint32_t n){
  if(!ready||n<14||n>1514)return;
@@ -109,7 +109,7 @@ static void number(char *s,unsigned n){
  while(i)*s++=rev[--i];
  *s=0;
 }
-#define ZIP_MAX (8u*1024*1024)
+#define ZIP_MAX WIFI_ZIP_SLOT
 static char origin[512];
 static int meta;
 static char json[5121];
@@ -120,6 +120,18 @@ static int hexval(char c){
 }
 static int body_read(char*p,unsigned n){
  while(n){int k=mbedtls_ssl_read(&session,(unsigned char*)p,n);if(k<=0||failed)return 0;p+=k;n-=k;}
+ return 1;
+}
+static int select12(const unsigned char *p,unsigned i){
+ REQUIRE(i<3);
+ p+=16+296*i;
+ W->version=cat32(p);W->total=cat32(p+4);
+ REQUIRE(W->version&&W->total>=65536&&W->total<=ZIP_MAX&&p[295]==0);
+ const char*base=i==0?"https://github.com/Atmosphere-NX/Atmosphere/releases/download/":
+  i==1?"https://github.com/CTCaer/hekate/releases/download/":"https://github.com/easyworld/NXBoot-Releases/releases/download/";
+ REQUIRE(!memcmp(p+40,base,strlen(base)));
+ memcpy((void*)W->digest,p+8,32);
+ strcpy(origin,(const char*)p+40);
  return 1;
 }
 static int metadata(char*h){
@@ -150,17 +162,10 @@ static int metadata(char*h){
   W->version=cat32(p+908);
   return 1;
  }
+ if(W->component==WIFI_BATCH)return 1;
  REQUIRE(W->component<=3);
  unsigned i=W->component==3?2:W->component;
- p+=16+296*i;
- W->version=cat32(p);W->total=cat32(p+4);
- REQUIRE(W->version&&W->total>=65536&&W->total<=ZIP_MAX&&p[295]==0);
- const char*base=i==0?"https://github.com/Atmosphere-NX/Atmosphere/releases/download/":
-  i==1?"https://github.com/CTCaer/hekate/releases/download/":"https://github.com/easyworld/NXBoot-Releases/releases/download/";
- REQUIRE(!memcmp(p+40,base,strlen(base)));
- memcpy((void*)W->digest,p+8,32);
- strcpy(origin,(const char*)p+40);
- return 1;
+ return select12(p,i);
 }
 static int response(char *hdr,unsigned from){
  if(field(hdr,"transfer-encoding")||field(hdr,"content-encoding"))return -1;
@@ -237,7 +242,7 @@ static int fetch(void){
   else if(from){W->restart=1;W->resumed=0;}
   W->phase=5;
   unsigned last=sys_now(),prior=partial?from:0; W->speed=0;
-  unsigned char *buf=(unsigned char*)0xA0800000,digest[32];
+  unsigned char *buf=WIFI_ZIP(W->active12),digest[32];
   unsigned count=partial?from:0;
   while(count<TOTAL){
    unsigned char chunk[4096];
@@ -256,6 +261,7 @@ static int fetch(void){
     __asm__ volatile("dsb sy":::"memory");
     W->count=count;
     W->committed=count;
+    if(W->component==WIFI_BATCH)W->file12[W->active12].committed=count;
    }
    activity=sys_now();
    if(count<TOTAL){
@@ -373,8 +379,71 @@ static int transfer(void){
  }
  return 0;
 }
+static void reset12(void){
+ if(W->component!=WIFI_BATCH)return;
+ W->file12[W->active12].committed=0;
+ W->file12[W->active12].resets++;
+}
+static int download_one12(void){
+ if(W->count&&(W->count>=TOTAL||memcmp((const void*)W->previous,(const void*)W->digest,32))){
+  W->committed=W->count=0;W->resets++;reset12();
+ }
+
+ if(W->component!=WIFI_BATCH&&W->install&&(W->installed>W->version||(W->install==1&&W->installed==W->version))){W->release=5;W->errline=0;return -1;}
+ REQUIRE(W->count<TOTAL);
+ for(unsigned attempt=0;attempt<=4;attempt++){
+  W->retries=attempt;
+  if(attempt){
+   uint32_t begin=sys_now(),delay=1000u<<(attempt-1);
+   while(sys_now()-begin<delay && sys_now()<deadline12){
+    uint32_t used=sys_now()-begin;
+    W->wait_s=used<delay?(delay-used+999)/1000:0;
+    pump();
+   }
+  }
+  W->wait_s=0;
+  if(sys_now()>=deadline12)break;
+  if(transfer())return 1;
+  if(W->invalid||W->count>=TOTAL){
+   W->committed=0;W->count=0;W->resumed=0;W->resets++;reset12();
+   if(attempt==4){W->invalid=1;break;}
+   W->invalid=0;
+  }
+
+ }
+ return -1;
+}
+
+/* Association, lease, clock, entropy and CA context belong to the whole
+ * session. Each URL gets a fresh TLS connection, timeout and retry budget. */
+static int batch12(void){
+ const unsigned char *p=(const unsigned char*)W->catalog;
+ unsigned mask=0;
+ for(unsigned i=0;i<3;i++){
+  REQUIRE(select12(p,i)==1);
+  unsigned here=W->file12[i].installed;
+  if(here && here<W->version)mask|=1u<<i;
+ }
+ W->want12=mask;
+ for(unsigned i=0;i<3;i++){
+  if(!(mask&(1u<<i)))continue;
+  REQUIRE(select12(p,i)==1);
+  W->retries=W->resumed=W->wait_s=W->restart=W->resets=W->invalid=W->speed=0;
+  W->committed=W->count=W->file12[i].prefix;
+  memcpy((void*)W->previous,(const void*)W->file12[i].previous,32);
+  W->active12=i;
+  deadline12=sys_now()+600000u;
+  if(download_one12()!=1){
+   W->file12[i].invalid=W->invalid;
+   return -1;
+  }
+  W->done12|=1u<<i;
+ }
+ W->errline=0;
+ return 1;
+}
 static int run(net_t*lease){
- base=timer();activity=0;
+ base=timer();activity=0;deadline12=600000u;
  memcpy(mac,W->mac,6);memcpy(&random_state,W->seed,4);random_state|=1;
  lwip_init();
  ip4_addr_t ip={lwip_htonl(lease->ip)},mask={lwip_htonl(lease->mask)},gw={lwip_htonl(lease->gw)},dns={lwip_htonl(lease->dns)};
@@ -403,33 +472,8 @@ static int run(net_t*lease){
  if(status!=1){W->release=4;return -1;}
  W->release=2;meta=0;
  if(W->component==2)return 1;
- if(W->count&&(W->count>=TOTAL||memcmp((const void*)W->previous,(const void*)W->digest,32))){
-  W->committed=W->count=0;W->resets++;
- }
-
- if(W->install&&(W->installed>W->version||(W->install==1&&W->installed==W->version))){W->release=5;W->errline=0;return -1;}
- REQUIRE(W->count<TOTAL);
- for(unsigned attempt=0;attempt<=4;attempt++){
-  W->retries=attempt;
-  if(attempt){
-   uint32_t begin=sys_now(),delay=1000u<<(attempt-1);
-   while(sys_now()-begin<delay && sys_now()<600000){
-    uint32_t used=sys_now()-begin;
-    W->wait_s=used<delay?(delay-used+999)/1000:0;
-    pump();
-   }
-  }
-  W->wait_s=0;
-  if(sys_now()>=600000)break;
-  if(transfer())return 1;
-  if(W->invalid||W->count>=TOTAL){
-   W->committed=0;W->count=0;W->resumed=0;W->resets++;
-   if(attempt==4){W->invalid=1;break;}
-   W->invalid=0;
-  }
-
- }
- return -1;
+ if(W->component==WIFI_BATCH)return batch12();
+ return download_one12();
 }
 int download(net_t*lease){return run(lease)==1;}
 // Mbed TLS replaces these defaults with its bounded allocator before first use.

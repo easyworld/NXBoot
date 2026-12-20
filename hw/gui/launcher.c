@@ -16,7 +16,9 @@ unsigned component9;
 extern int self_recover(int);
 extern unsigned latest10(unsigned);
 extern void load10(void);
-#define SELFVER 0x000b0000u
+#define SELFVER 0x000c0000u
+static unsigned on_sd12=SELFVER;
+void self_version12(unsigned v){on_sd12=v;}
 extern void db_load9(void);
 extern unsigned range9(const unsigned char*,unsigned*),revision9(void);
 extern int support9(unsigned,unsigned,unsigned,unsigned),hk_recover(int);
@@ -204,7 +206,16 @@ static int any9(unsigned c,unsigned v,unsigned cap){
  for(unsigned j=0;j<nt;j++)if(support9(c,v,targets[j].lo,cap)==1)return 1;
  return 0;
 }
-int install_ok9(unsigned c,unsigned v,unsigned cap){return any9(c,v,cap);}
+int install_ok9(unsigned c,unsigned v,unsigned cap){
+ if(!any9(c,v,cap))return 0;
+ if(component9!=4)return 1;
+ /* Automatic updates must not break support for an existing target. */
+ for(unsigned j=0;j<=nt;j++){
+  unsigned lo=j==nt?real9:targets[j].lo;
+  if((c?he9(lo):am9(lo))==1&&support9(c,v,lo,cap)!=1)return 0;
+ }
+ return 1;
+}
 
 static void scan_extra(void){
  nextra=pos=0;
@@ -380,7 +391,12 @@ static void read_versions(void){
  if(real9)nx_required=1;
  for(unsigned i=0;i<nt;i++)if(targets[i].lo)nx_required=1;
  if(component9==3)nx_required=1;
- nx_installed=component9==3?SELFVER:component9==1?hkver:ams&0xffffff00;
+ nx_installed=component9==3?on_sd12:component9==1?hkver:ams&0xffffff00;
+}
+int refresh12(void){
+ unsigned install=nx_install;
+ read_versions();nx_install=install;
+ return recovery==0;
 }
 static lv_obj_t *emurows[5];
 static unsigned page9;
@@ -409,7 +425,7 @@ static lv_res_t pick9(lv_obj_t*b){
 }
 static void show_targets(void){
  lv_obj_t*w=page8("虚拟系统",0);char line[140];
- s_printf(line,"第 %d / %d 页    数据库 %d",page9/5+1,nt?(nt+4)/5:1,revision9());
+ s_printf(line,"第 %d / %d 页",page9/5+1,nt?(nt+4)/5:1);
  if(detail11)gui_set_back(advanced11);
  heading8(w,detail11?"各虚拟系统的兼容性":"选择要启动的虚拟系统",line);
  for(unsigned i=0;i<5&&page9+i<nt;i++){
@@ -436,30 +452,29 @@ static lv_res_t detail_page11(lv_obj_t*b){detail11=1;page9=0;gui_show(show_targe
 static lv_res_t select9(lv_obj_t*b){detail11=0;page9=0;gui_show(show_targets);return LV_RES_INV;}
 
 static lv_res_t hw11(lv_obj_t*b){gui_show(gui_home);return LV_RES_INV;}
-static lv_res_t basic11(lv_obj_t*b){expert11=0;gui_show(gui_updates);return LV_RES_INV;}
+static lv_res_t basic11(lv_obj_t*b){
+ if(recovery<0){lv_label_set_text(msg,"请检查 SD 卡并重启。");return LV_RES_OK;}
+ expert11=0;component9=4;nx_install=1;
+ gui_show(gui_wifi_scan);return LV_RES_INV;
+}
 static lv_res_t manage11(lv_obj_t*b){expert11=1;gui_show(gui_updates);return LV_RES_INV;}
 static lv_res_t check11(lv_obj_t*b){
  if(recovery<0){lv_label_set_text(msg,"请检查 SD 卡并重启。");return LV_RES_OK;}
  component9=2;nx_install=0;gui_show(gui_wifi_scan);return LV_RES_INV;
 }
-void wifi_back11(void){if(expert11&&component9!=2)component_page9();else gui_updates();}
-static unsigned installed11(unsigned i){
- return i==0?(ams&0xffffff00):i==1?hkver:i==2?revision9():SELFVER;
+void wifi_back11(void){
+ if(component9==4||!expert11)gui_launcher();
+ else if(component9==2)gui_updates();
+ else component_page9();
+}
+unsigned installed11(unsigned i){
+ return i==0?(ams&0xffffff00):i==1?hkver:i==2?revision9():on_sd12;
 }
 static lv_res_t app11(lv_obj_t*b){
  unsigned i=0;while(i<4&&actions[i]!=b)i++;
  if(i>=4)return LV_RES_OK;
  if(i==2)return check11(b);
- component9=i;
- if(expert11){gui_show(component_page9);return LV_RES_INV;}
- unsigned v=latest10(i);
- if(!v||v<=installed11(i)){
-  lv_label_set_text(msg,v?"上次检查时已是最新版。可重新联网检查。":"请先联网检查更新。");return LV_RES_OK;
- }
- nx_installed=installed11(i);
- if(i==3)nx_required=1;
- else if(!any9(i,v,0)){lv_label_set_text(msg,"暂未确认新版本支持你的系统，请先检查兼容性数据。");return LV_RES_OK;}
- return prompt7(1);
+ component9=i;gui_show(component_page9);return LV_RES_INV;
 }
 static void format11(char*out,unsigned v){
  if(v)s_printf(out,"%d.%d.%d",v>>24,v>>16&255,v>>8&255);
@@ -475,29 +490,34 @@ static lv_obj_t*row11(lv_obj_t*w,int x,int y,int width,const char*icon,const cha
  return b;
 }
 void gui_updates(void){
- lv_obj_t*w=page8(expert11?"组件管理":"检查更新",0);
- component9=0;read_versions();
- gui_set_back(expert11?advanced11:gui_launcher);
- char line[164],now[38],online[38],caption[86];
- if(latest10(4))s_printf(line,"上次检查    /    清单 %d",latest10(4));
- else strcpy(line,"尚未联网检查");
- heading8(w,expert11?"下载、重装和恢复备份":"SD 卡上的软件",line);
+ lv_obj_t*w=page8("单项更新",0);
+ expert11=1;component9=0;read_versions();
+ gui_set_back(advanced11);
+ heading8(w,"选择要更新的项目","");
  const char*icons[]={ICON_GAMEPAD,ICON_COGS,ICON_SHIELD,ICON_CHIP};
  for(unsigned i=0;i<4;i++){
   unsigned local=installed11(i),next=latest10(i);
-  if(i==2){s_printf(now,"%d",local);s_printf(online,"%d",next);}
-  else{format11(now,local);format11(online,next);}
-  s_printf(caption,"%s   %s",apps11[i],now);
-  if(i==2)strcpy(line,"联网检查并更新兼容性数据");
-  else if(expert11)strcpy(line,"管理文件与备份");
-  else if(!next)strcpy(line,"请先检查更新");
-  else if(next>local)s_printf(line,"可更新至 %s",online);
-  else strcpy(line,"暂无更新");
-  actions[i]=row11(w,52+600*(i%2),158+130*(i/2),576,icons[i],caption,line,next>local?MINT8:BLUE8,app11);
+  lv_color_t color=next>local?MINT8:BLUE8;
+  lv_obj_t*b=actions[i]=key8(w,52+600*(i%2),155+203*(i/2),576,180,app11);
+  txt8(b,&gui_icons_30,color,icons[i],28,27);
+  txt8(b,&gui_font_25,GUI_COL_TEXT,apps11[i],89,26);
+  txt8(b,&gui_icons_20,DIM8,ICON_RIGHT,527,78);
+  if(i==2){
+   txt8(b,&gui_font_20,DIM8,"联网检查并更新兼容性数据",89,76);
+   txt8(b,&gui_font_20,color,"更新后可离线使用",89,119);
+  }else{
+   char line[128],version[38];format11(version,local);
+   if(local)s_printf(line,"已安装   %s",version);
+   else strcpy(line,version);
+   txt8(b,&gui_font_20,DIM8,line,89,76);
+   if(next>local&&local){
+    format11(version,next);s_printf(line,"上次检查可更新至 %s",version);
+   }else strcpy(line,local?"下载、重装或恢复备份":"下载或安装");
+   txt8(b,&gui_font_20,color,line,89,119);
+  }
  }
- lv_obj_t*check=row11(w,52,440,1176,ICON_WIFI,"联网检查","自动刷新兼容性数据，不会安装软件或升级主机系统",MINT8,check11);
- footer8(w,expert11?"各组件分别备份。更新期间请勿断电或拔卡。":"点选有更新的软件即可单独更新。更多功能在高级选项中。");
- lv_group_focus_obj(check);
+ footer8(w,"更新时请勿断电或拔卡。安装完成后请重启启动器。");
+ lv_group_focus_obj(actions[0]);
 }
 void component_page9(void){
  lv_obj_t*w=page8(apps11[component9],0);char line[150],v[40];
@@ -521,13 +541,13 @@ static const char *blocked11(unsigned i){
 static void advanced11(void){
  lv_obj_t*w=page8("高级选项",0);component9=0;expert11=1;read_versions();
  char av[38],hv[38],v[128];format11(av,ams);format11(hv,hkver);
- s_printf(v,"AMS %s    /    Hekate %s    /    DB %d",av,hv,revision9());
+ s_printf(v,"AMS %s    /    Hekate %s",av,hv);
  heading8(w,"启动与维护",v);
  actions[0]=row11(w,52,158,576,ICON_COGS,"Hekate","进入引导菜单",MINT8,ask);
  block[1]=blocked11(1);
  actions[1]=row11(w,652,158,576,ICON_CHIP,"真实系统 / 自制模式",block[1]?"无法启动，点此查看原因":"直接使用主机存储",GOLD8,ask);
  row11(w,52,288,576,ICON_LIST,"其他启动工具","选择 SD 卡中的 payload",BLUE8,files_open8);
- row11(w,652,288,576,ICON_REFRESH,"组件管理","下载、重装或回滚",BLUE8,manage11);
+ row11(w,652,288,576,ICON_REFRESH,"单项更新","单独下载、安装或恢复备份",BLUE8,manage11);
  row11(w,52,418,576,ICON_WRENCH,"硬件检测","打开英文工具箱",DIM8,hw11);
  row11(w,652,418,576,ICON_SDCARD,"虚拟系统详情","查看每个系统的兼容性",MINT8,detail_page11);
  char status[96];both9(status,real9);
@@ -548,7 +568,7 @@ static lv_obj_t*system11(lv_obj_t*w,int x,const char*ic,const char*title,const c
  return b;
 }
 void gui_launcher(void){
- lv_obj_t*w=page8("NX Boot    /    0.11.0",1);
+ lv_obj_t*w=page8("NX Boot    /    0.12.0",1);
  gui_set_back(advanced11);
  expert11=0;component9=0;read_versions();
  heading8(w,"选择要进入的系统","");
@@ -562,9 +582,7 @@ void gui_launcher(void){
  actions[2]=system11(w,52,ICON_SDCARD,"虚拟系统","使用 SD 卡上的独立系统",line,count?MINT8:GOLD8,emu11);
  block[3]=blocked11(3);
  actions[3]=system11(w,652,ICON_SHIELD,"原版系统","使用主机内置的官方系统",block[3]?"暂不可用，查看原因":"可以启动",block[3]?GOLD8:BLUE8,ask);
- unsigned pending11=0;
- for(unsigned i=0;i<4;i++)pending11+=latest10(i)>installed11(i);
- lv_obj_t*check=row11(w,52,463,1176,ICON_WIFI,"检查更新",pending11?"上次检查发现可用更新":"检查启动器和相关软件，不升级主机系统",MINT8,basic11);
+ lv_obj_t*check=row11(w,52,463,1176,ICON_WIFI,"一键更新","连接一次 Wi-Fi，自动更新已安装的软件，不升级主机系统",MINT8,basic11);
  footer8(w,recovery>0?"已恢复上次备份，请重新检查启动项。":!nt?"没有找到虚拟系统，请确认 SD 卡内容。":"");
  lv_group_focus_obj(count?actions[2]:check);
 }

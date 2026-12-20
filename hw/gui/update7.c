@@ -20,6 +20,7 @@ extern int install_ok9(unsigned,unsigned,unsigned);
 #define DONE "nxwifi/restoreX.dat"
 #define TEMP "nxwifi/prepareX.dat"
 #define nx_apply self_apply
+#define nx_success12 self_success12
 #define nx_recover self_recover
 #define BAK9 "nxwifi/x%d"
 #define MAGIC9 0x584e3130u
@@ -31,6 +32,7 @@ static const char *const dirs7[]={"nxwifi"};
 #define DONE "nxwifi/restoreH.dat"
 #define TEMP "nxwifi/prepareH.dat"
 #define nx_apply hk_apply
+#define nx_success12 hk_success12
 #define nx_recover hk_recover
 #define BAK9 "nxwifi/h%d"
 #define MAGIC9 0x39484B4Eu
@@ -55,6 +57,8 @@ static const char *const dirs7[]={"atmosphere","atmosphere/config","atmosphere/c
 #endif
 typedef struct {u32 magic,id,exists,version,oldsz[N7],oldcrc[N7],sz[N7],crc[N7],check;} Journal;
 static Journal j7;
+static int committed12;
+int nx_success12(void){return committed12;}
 static u8 *scratch;
 static u32 table7[256];
 static void crc_init(void){
@@ -122,11 +126,36 @@ static int restore7(int manual){
  }
  return f_unlink(ACTIVE)==FR_OK;
 }
+// A cut between writing TEMP and promoting it to ACTIVE leaves the
+// live files untouched. Only remove our own intact, uncommitted marker.
+// valid7 loads j7, so call this before building any new in-memory journal.
+static int discard_prepare12(void){
+ int state=state7(TEMP,NULL);
+ if(!state)return 1;
+ if(state<0||!valid7(TEMP)||!j7.version||(j7.exists>>N7))return 0;
+#ifdef SELF10
+ if(!j7.exists)return 0;
+#endif
+ char p[64];u32 size,total=0;
+ for(int i=0;i<N7;i++){
+  slot7(p,i,'n');
+  if(!j7.sz[i]||state7(p,&size)!=1||size!=j7.sz[i]||
+     (total+=size)>40*1024*1024)return 0;
+  if(j7.exists&(1u<<i)){
+   slot7(p,i,'o');
+   if(state7(p,&size)!=1||size!=j7.oldsz[i])return 0;
+  }else if(j7.oldsz[i]||j7.oldcrc[i])return 0;
+ }
+ if(state7("nxwifi/pending7.dat",NULL)!=0||
+    state7("nxwifi/pendingH.dat",NULL)!=0||
+    state7("nxwifi/pendingX.dat",NULL)!=0)return 0;
+ return f_unlink(TEMP)==FR_OK;
+}
 int nx_recover(int manual){
  crc_init();
  int st=state7(ACTIVE,NULL);
  if(st<0||(st&&manual))return -1;
- if(!st&&!manual)return 0;
+ if(!st&&!manual){discard_prepare12();return 0;}
  scratch=malloc(MAXFILE);if(!scratch)return -1;
  int ok=restore7(manual);free(scratch);return ok?1:-1;
 }
@@ -136,6 +165,7 @@ static const char*apply7(const u8*z,u32 len,u32 version,u32 required){
  const u8*end=z+len-22;
  if(rd(end)!=0x06054b50||rd(end+4)||word7(end+20)||word7(end+8)!=word7(end+10)||
     word7(end+10)>64||rd(end+16)>len-22||rd(end+12)!=len-22-rd(end+16))return "Unsupported ZIP layout";
+ if(!discard_prepare12())return "Stale journal. Check SD.";
  memset(&j7,0,sizeof j7);j7.magic=MAGIC9;j7.version=version;
  char p[64];
  for(;j7.id<10000;j7.id++){
@@ -144,7 +174,7 @@ static const char*apply7(const u8*z,u32 len,u32 version,u32 required){
   if(r!=FR_EXIST)return "Cannot create backup folder";
  }
  if(j7.id==10000)return "Archive old backup folders";
- SHOW("Extracting and verifying files. Keep power connected.");
+ SHOW("正在解压并校验，请勿关机。");
  u32 mask=0,total=0;const u8*c=z+rd(end+16);
  for(u32 k=0;k<word7(end+10);k++){
   if(end-c<46||rd(c)!=0x02014b50||word7(c+8)&~0x800u)return "Invalid ZIP entry";
@@ -188,7 +218,7 @@ static const char*apply7(const u8*z,u32 len,u32 version,u32 required){
   slot7(p,i,'n');if(!put7(p,scratch,size,crc))return "Staging failed. Check SD space";
  }
  if(c!=end||mask!=(1u<<N7)-1)return "Incomplete release ZIP";
- SHOW("Verifying backup. Do not remove the SD card.");
+ SHOW("正在备份，请勿拔卡。");
  for(unsigned i=0;i<sizeof dirs7/sizeof dirs7[0];i++){
   FRESULT r=f_mkdir(dirs7[i]);if(r!=FR_OK&&r!=FR_EXIST)return "SD directory error";
  }
@@ -210,7 +240,7 @@ static const char*apply7(const u8*z,u32 len,u32 version,u32 required){
  j7.check=crc7(&j7,sizeof j7-4);
  if(state7(TEMP,NULL)!=0)return "Stale journal. Check SD.";
  if(!put7(TEMP,&j7,sizeof j7,crc7(&j7,sizeof j7))||f_rename(TEMP,ACTIVE)!=FR_OK||!valid7(ACTIVE))return "Journal error. Restart NX Boot";
- SHOW("Installing verified files. Do not power off.");
+ SHOW("正在安装，请勿关机。");
  for(int i=0;i<N7;i++){
   slot7(p,i,'n');
   if((j7.exists&(1u<<i))&&f_unlink(dest7[i])!=FR_OK)goto undo;
@@ -218,16 +248,17 @@ static const char*apply7(const u8*z,u32 len,u32 version,u32 required){
  }
  if(state7(DONE,NULL)==1&&f_unlink(DONE)!=FR_OK)goto undo;
  if(f_rename(ACTIVE,DONE)!=FR_OK)goto undo;
+ committed12=1;
 #ifdef SELF10
  return "更新完成，请重启。";
 #else
  return "安装完成，请重启。";
 #endif
 undo:
- SHOW("Installation failed. Restoring the backup.");
+ SHOW("安装失败，正在恢复备份。");
  return restore7(0)?"Failed. Backup restored.":"Recovery pending. Restart NX Boot";
 }
 const char *nx_apply(const u8*z,u32 n,u32 v,u32 required){
- crc_init();scratch=malloc(MAXFILE);if(!scratch)return "No extraction memory";
+ committed12=0;crc_init();scratch=malloc(MAXFILE);if(!scratch)return "No extraction memory";
  const char*s=apply7(z,n,v,required);free(scratch);return s;
 }
