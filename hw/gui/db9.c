@@ -8,7 +8,7 @@
 #include "cat10.h"
 #define MAXDB 4096
 static unsigned char active9[MAXDB],candidate9[MAXDB];
-static const char *paths9[]={"nxwifi/compat.db","nxwifi/cacheA.db","nxwifi/cacheB.db"};
+static const char *paths9[]={"nxboot/compat.db","nxboot/cacheA.db","nxboot/cacheB.db","nxwifi/compat.db","nxwifi/cacheA.db","nxwifi/cacheB.db"};
 static int source9;
 static unsigned get9(const unsigned char*p){return p[0]|p[1]<<8|p[2]<<16|(unsigned)p[3]<<24;}
 unsigned revision9(void){return get9(active9+4);}
@@ -30,7 +30,7 @@ static unsigned disk9(const char*p){
 }
 void db_load9(void){
  memcpy(active9,fallback9,sizeof fallback9);source9=-1;
- for(int i=0;i<3;i++){
+ for(unsigned i=0;i<sizeof paths9/sizeof paths9[0];i++){
   unsigned n=disk9(paths9[i]);
   if(n&&get9(candidate9+4)>revision9()){memcpy(active9,candidate9,n);source9=i;}
  }
@@ -73,7 +73,7 @@ int support9(unsigned kind,unsigned v,unsigned lo,unsigned cap){
  }
  return 0;
 }
-static const char *cats10[]={"nxwifi/indexA.bin","nxwifi/indexB.bin"};
+static const char *cats10[]={"nxboot/indexA.bin","nxboot/indexB.bin","nxwifi/indexA.bin","nxwifi/indexB.bin"};
 static unsigned char buf10[5120];
 static unsigned last10,vers10[4],use10;
 static unsigned catread(unsigned i){
@@ -85,9 +85,9 @@ static unsigned catread(unsigned i){
 unsigned latest10(unsigned c){return c<4?vers10[c]:last10;}
 void load10(void){
  last10=0;use10=1;memset(vers10,0,sizeof vers10);
- for(unsigned i=0;i<2;i++){
+ for(unsigned i=0;i<sizeof cats10/sizeof cats10[0];i++){
   unsigned v=catread(i);if(v<=last10)continue;
-  use10=i;last10=v;
+  use10=i&1;last10=v;
   vers10[0]=cat32(buf10+16);vers10[1]=cat32(buf10+312);
   vers10[2]=cat32(buf10+908);vers10[3]=cat32(buf10+608);
  }

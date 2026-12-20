@@ -233,6 +233,7 @@ static void _sanitize(char *dst, const char *src, u32 max)
 #include <utils/util.h>
 #include "time13.h"
 #include "profile13.h"
+#include "source14.h"
 static int autoTry13, wantSave13, stored13, clockFlags13, afterAuto13, missing13;
 static lv_obj_t *keyInfo13;
 static int secured13;
@@ -245,20 +246,22 @@ static int preflight13(void){
     if(!g_sd_ok||sd_mount()){
         lv_label_set_text(s_log,"无法读取 SD 卡，请检查后重启。");return 0;
     }
-    int fw=havefile13("hwtest/wlan_fw.bin"),nv=havefile13("hwtest/wlan_nvram.txt");
+    int fw=havefile13("nxboot/wlan_fw.bin"),nv=havefile13("nxboot/wlan_nvram.txt");
+    int oldfw=havefile13("hwtest/wlan_fw.bin"),oldnv=havefile13("hwtest/wlan_nvram.txt");
     missing13=!havefile13("switch/prod.keys");
-    if(s_fw_ok||(fw&&nv))return 1;
-    if(!fw&&!nv&&!missing13)return 1;
+    if(s_fw_ok||(fw&&nv)||(oldfw&&oldnv))return 1;
+    if(!fw&&!nv&&!oldfw&&!oldnv&&!missing13)return 1;
     lv_label_set_text(s_title,"无线网络不可用");
-    if(fw||nv)lv_label_set_text(s_log,missing13?
-       "无线固件缓存不完整，且未找到\nSD:/switch/prod.keys\n\n请检查 SD:/hwtest/ 下的两个无线固件文件。":
-       "无线固件缓存不完整。\n\n请检查 SD:/hwtest/ 下的两个无线固件文件。");
+    if(fw||nv||oldfw||oldnv)lv_label_set_text(s_log,missing13?
+       "无线固件缓存不完整，且未找到\nSD:/switch/prod.keys\n\n请检查 SD:/nxboot/ 下的两个无线固件文件。":
+       "无线固件缓存不完整。\n\n请检查 SD:/nxboot/ 下的两个无线固件文件。");
     else lv_label_set_text(s_log,
        "未找到\nSD:/switch/prod.keys\n\n也没有可用的无线固件缓存。\n\n请检查 SD 卡。离线启动不受影响。");
-    lv_label_set_text(s_info,"SD:/hwtest/wlan_fw.bin\nSD:/hwtest/wlan_nvram.txt");
+    lv_label_set_text(s_info,"SD:/nxboot/wlan_fw.bin\nSD:/nxboot/wlan_nvram.txt");
     return 0;
 }
 static void clear_input13(void){
+    crypto_wipe((void*)W->source_token,sizeof W->source_token);
     crypto_wipe((void*)W->join_psk,sizeof W->join_psk);
     crypto_wipe((void*)W->saved_psk13,sizeof W->saved_psk13);
     W->use_saved13=0;
@@ -273,7 +276,7 @@ static void remember_after_join13(void){
 }
 int network_info13(char*ssid,int*off,int*z,char*stamp){
     network13_t n;
-    prefs_load13();
+    read_prefs14();
     *off=disabled13;*z=zone13;
     int ok=profile13(&n);
     if(ok>0)_sanitize(ssid,n.ssid,32);
@@ -285,7 +288,7 @@ int network_info13(char*ssid,int*off,int*z,char*stamp){
     }else strcpy(stamp,"尚未保存校时结果，联网检查更新后会自动保存。");
     return ok;
 }
-int network_save13(int off,int z){return prefs_save13(off,z);}
+int network_save13(int off,int z){FILINFO st;if(f_stat(CFG14,&st)==FR_NO_FILE&&f_stat(OLD_CFG14,&st)==FR_NO_FILE)return prefs_save13(off,z);return set_source14(4,NULL,off,z);}
 int network_forget13(void){return forget13();}
 static const char*clock_report13(void){
     if(clockFlags13&8)return "保存失败，请检查 SD 卡";
@@ -684,10 +687,10 @@ static unsigned word12(const volatile u8*p){
     return p[0]|p[1]<<8|p[2]<<16|(unsigned)p[3]<<24;
 }
 static const volatile u8 *entry12(unsigned i){return W->catalog+16+296*i;}
-static const char *const checkpoints12[]={"nxwifi/stable7.part","nxwifi/hekate9.part","nxwifi/self10.part"};
+static const char *const checkpoints12[]={"nxboot/stable7.part","nxboot/hekate9.part","nxboot/self10.part"};
 typedef struct {unsigned size,owned,error,resets;} checkpoint12;
 static checkpoint12 cp12[3];
-static unsigned focus12(void){return component9==WIFI_BATCH?(W->active12<3?W->active12:0):component9==2?0:slot12(component9);}
+static unsigned focus12(void){return component9==WIFI_BATCH?(W->active12<3?W->active12:0):(component9==2||component9==5)?0:slot12(component9);}
 #define cp_size (cp12[focus12()].size)
 #define cp_error (cp12[focus12()].error)
 #define CP_BLOCK 262144u
@@ -752,7 +755,7 @@ static void cp_save(unsigned i,int final){
     cp->size=end;cp->owned=1;
 }
 static void checkpoint_all12(int final){
-    if(!W->join_req||component9==2)return;
+    if(!W->join_req||component9==2||component9==5)return;
     if(component9==WIFI_BATCH){
         for(unsigned i=0;i<3;i++)cp_save(i,final);
     }else cp_save(slot12(component9),final);
@@ -764,12 +767,12 @@ static void init_files12(void){
             W->file12[i].installed=installed11(ui12(i));
             if(W->file12[i].installed)cp_load(i);
         }
-    }else if(component9!=2)cp_load(slot12(component9));
+    }else if(component9!=2&&component9!=5)cp_load(slot12(component9));
 }
 
 static const char *store12(unsigned component,u8 *data,u32 total,u32 v,const u8 *expected){
     char path[80];
-    s_printf(path,component==3?"nxwifi/nxboot-%d.%d.%d.zip":component?"nxwifi/hekate-%d.%d.%d.zip":"nxwifi/ams-%d.%d.%d.zip",v>>24,(v>>16)&255,(v>>8)&255);
+    s_printf(path,component==3?"nxboot/nxboot-%d.%d.%d.zip":component?"nxboot/hekate-%d.%d.%d.zip":"nxboot/ams-%d.%d.%d.zip",v>>24,(v>>16)&255,(v>>8)&255);
     char part[96];
     if(!total||total>8388608||W->release<2||W->release>3)return "Bad release";
     FIL f; UINT bw=0;
@@ -813,7 +816,7 @@ static const char *save_zip(void){
     const char *err=store12(component9,data,W->total,W->version,(const u8*)W->digest);
     if(err)return err;
     cp_clear(slot12(component9));
-    if(!nx_install)return "已保存到 nxwifi";
+    if(!nx_install)return "已保存到 nxboot";
     const char *note=(component9==3?self_apply:component9?hk_apply:nx_apply)(data,W->total,W->version,nx_required);
     if(component9==3&&self_success12())self_version12(W->version);
     return note;
@@ -907,7 +910,9 @@ static void batch_result12(void){
     }
     lv_bar_set_value(s_cx_bar,failed12?0:100);
     lv_label_set_text(s_cx_pct,failed12?"--":"100%");
-    lv_label_set_text(s_cx_note,saved);
+    if(W->used_fallback&&strlen(saved)<185){
+        char note[256];s_printf(note,"%s    /    已切换到 GitHub",saved);lv_label_set_text(s_cx_note,note);
+    }else lv_label_set_text(s_cx_note,saved);
     lv_label_set_text(lv_obj_get_child(s_cx_done,NULL),ICON_LEFT " 返回");
     lv_obj_align(s_cx_done,NULL,LV_ALIGN_IN_BOTTOM_RIGHT,-CX_PAD,-CX_PAD);
 }
@@ -1067,11 +1072,12 @@ static void _cx_update(void)
             if(!W->want12)strcpy(buf,"正在检查更新...");
             else s_printf(buf,"正在下载 %s    %d KiB/s",files12[focus12()],W->speed);
         }
-        if(W->retries){char retry[48];s_printf(retry,"    重试 %d/4",W->retries);strcat(buf,retry);}
+        if(W->retries){char retry[48];s_printf(retry,"    重试 %d/%d",W->retries,W->retry_count);strcat(buf,retry);}
         lv_label_set_text(s_cx_note,buf);
     }
     if (over) {
-        if(component9==2)s_printf(buf,"%s",saved?saved:"联网检查失败，已保留之前的规则。");
+        if(component9==5)s_printf(buf,"%s",saved?saved:"无法验证自定义源，请检查地址、令牌与网络。");
+        else if(component9==2)s_printf(buf,"%s",saved?saved:"联网检查失败，已保留之前的规则。");
         else if(W->release==4)s_printf(buf,"获取更新失败。 HTTP %d TLS %04X",W->http,W->tls_error);
         else if(W->release==5)s_printf(buf,"已是最新版本。");
         else if(W->invalid)s_printf(buf,"Data mismatch. Reconnect for a clean download.");
@@ -1079,9 +1085,9 @@ static void _cx_update(void)
             rtc_time_t rt;
             max77620_rtc_epoch_to_date(W->epoch+W->elapsed/1000,&rt);
             s_printf(buf,"%s: %s   %s %04d-%02d-%02d %02d:%02d",
-                W->site==2?"Assets":"GitHub",cert_reason(W->verify),W->ntp_status==2?"NTP":clock_source,
+                W->site==3?"Custom":W->site==2?"Assets":"GitHub",cert_reason(W->verify),W->ntp_status==2?"NTP":clock_source,
                 rt.year,rt.month,rt.day,rt.hour,rt.min);
-        }else if(W->errline) s_printf(buf,"P%d L%d HTTP %d | Retry %d/4 | SD %d KiB",W->phase,W->errline,W->http,W->retries,cp_size/1024);
+        }else if(W->errline) s_printf(buf,"P%d L%d HTTP %d | Retry %d/%d | SD %d KiB",W->phase,W->errline,W->http,W->retries,W->retry_count,cp_size/1024);
         else if (reached == CX_N)
             s_printf(buf, "%s %d.%d.%d   |   %s",component9==3?"NX":component9?"HK":"AMS",W->version>>24,(W->version>>16)&255,(W->version>>8)&255,saved?saved:"Saving...");
         else if (W->link_up && W->net_why[0])
@@ -1091,7 +1097,7 @@ static void _cx_update(void)
         else
             s_printf(buf, "#" GUI_HEX_FAIL " Stopped at %s.#",
                      _step_name(W->step));
-        if(!expert11&&!saved&&W->net_step!=WIFI_NET_REACHED&&W->release!=5){
+        if(component9!=5&&!expert11&&!saved&&W->net_step!=WIFI_NET_REACHED&&W->release!=5){
           if(W->release==4)strcpy(buf,"未能获取有效的更新信息，请稍后重试。");
           else if(W->invalid)strcpy(buf,"下载文件未通过校验。未安装软件，请重试。");
           else if(reached<3)strcpy(buf,"连接失败，请检查 Wi-Fi 密码或重试。");
@@ -1138,7 +1144,7 @@ static void _cx_open(const char *ssid, bool psk)
     s_cx_card = gui_panel(s_cx_bg, CX_X, CX_Y-GUI_BAR_H, CX_W, CX_H);
 
     char line[80];
-    s_printf(line, "%s | %s",expert11?s_fw.source:"Wi-Fi",ssid && ssid[0] ? ssid : "(hidden)");
+    s_printf(line, "%s | %s",expert11?s_fw.source:W->source_url[0]?"自定义源":"GitHub",ssid && ssid[0] ? ssid : "(hidden)");
     lv_obj_t *t = gui_label(s_cx_card, &gui_font_30, GUI_COL_TEXT, line);
     lv_obj_set_pos(t, CX_PAD, CX_PAD);
 
@@ -1279,8 +1285,8 @@ static void _finish(void)
         if(expert11)_log(GUI_HEX_HINT,ICON_INFO,"已使用无线固件缓存，无需 prod.keys。");
         else _info_set("已使用无线固件缓存，无需 prod.keys。");
     }
-    int accepted10=W->join_req&&W->catlen&&g_sd_ok&&!sd_mount()&&cache10((const u8*)W->catalog,W->catlen);
-    clockFlags13=save_time13(accepted10,zone13);
+    int accepted10=component9!=5&&W->join_req&&W->catlen&&g_sd_ok&&!sd_mount()&&cache10((const u8*)W->catalog,W->catlen);
+    clockFlags13=component9==5?0:save_time13(accepted10,zone13);
     if(W->done==WIFI_MBOX_DONE && W->result==WIFI_OK && W->join_req && W->net_step==WIFI_NET_REACHED)
     {
         /* No cancellation during the synchronous FatFs commit/rollback. */
@@ -1289,7 +1295,7 @@ static void _finish(void)
         gui_hide(s_off,true);
         lv_label_set_text(s_cx_note,"正在验证文件，请勿断电。");
         gui_refresh_now();
-        saved=component9==WIFI_BATCH?save_batch12(accepted10):accepted10?save_zip():"Catalog cache failed. No installation.";
+        saved=component9==5?"连接成功，清单签名已验证。":component9==WIFI_BATCH?save_batch12(accepted10):accepted10?save_zip():"Catalog cache failed. No installation.";
         gui_win_close_hide(false);
         _off_sync();
         lv_obj_set_hidden(s_cx_done,false);
@@ -1384,7 +1390,7 @@ static void _run(void)
             gui_hide(s_btn, false);
             lv_label_set_text(s_title,"无线网络不可用");
             lv_label_set_text(s_log,r==-2?"未找到 SD:/switch/prod.keys，也没有可用的无线固件缓存。":
-                strstr(why,"cache")?"无线固件缓存不完整或损坏。请检查 SD:/hwtest/ 中的两个文件。":
+                strstr(why,"cache")?"无线固件缓存不完整或损坏。请检查 SD:/nxboot/ 中的两个文件。":
                 strstr(why,"prod.keys")?"无法使用 SD:/switch/prod.keys，请检查文件。":
                 "无线固件加载失败，请检查 SD 卡。");
             clear_input13();
@@ -1431,6 +1437,9 @@ static void _run(void)
     }
     saved=NULL;failed12=0;memset(result12,0,sizeof result12);
     if(W->join_req){
+        if(!transfer14(component9==5)){
+            clear_input13();autoTry13=0;lv_label_set_text(s_log,"请检查 SD:/nxboot/config.ini 后重试。");gui_hide(s_btn,false);return;
+        }
         rtc_time_t rtc;get_tls_time(&rtc);
         s_printf(line,"%s %04d-%02d-%02d",clock_source,rtc.year,rtc.month,rtc.day);
         _log(GUI_HEX_HINT,ICON_INFO,line);
@@ -1536,7 +1545,7 @@ static void _leave(void)
 
 void gui_wifi_scan(void)
 {
-    lv_obj_t *win = gui_named_window(component9==WIFI_BATCH?ICON_WIFI " 一键更新":component9==2?ICON_WIFI " 检查更新":nx_install?(component9==3?ICON_WIFI " 更新 NX Boot":component9?ICON_WIFI " 更新 Hekate":ICON_WIFI " 更新 Atmosphere"):ICON_WIFI " 下载文件",ICON_LEFT " 返回");
+    lv_obj_t *win = gui_named_window(component9==5?ICON_WIFI " 测试自定义源":component9==WIFI_BATCH?ICON_WIFI " 一键更新":component9==2?ICON_WIFI " 检查更新":nx_install?(component9==3?ICON_WIFI " 更新 NX Boot":component9?ICON_WIFI " 更新 Hekate":ICON_WIFI " 更新 Atmosphere"):ICON_WIFI " 下载文件",ICON_LEFT " 返回");
     gui_set_back(wifi_back11);
     gui_on_leave(_leave);
     s_btn = gui_win_btn(win, ICON_REFRESH " 搜索网络", _act_scan);
@@ -1549,7 +1558,7 @@ void gui_wifi_scan(void)
     s_log = gui_hint(win, GUI_COL1_W, "");
     lv_obj_set_pos(s_log, GUI_MARGIN, LIST_Y);
     lv_label_set_text(s_log,
-        component9==WIFI_BATCH?"请搜索并连接 Wi-Fi。\n\n自动检查并安装可用更新。\n请保持供电，不要拔卡。":component9==2?"点击右上角的搜索网络。\n\n连接 Wi-Fi 后会检查所有版本，自动更新兼容性数据。":nx_install?"请搜索并连接 Wi-Fi。\n\n连接成功后将自动安装，请勿断电。":"搜索并连接 Wi-Fi 后保存到 SD:/nxwifi。");
+        component9==5?"连接 Wi-Fi 后只验证自定义源的签名清单，不回退到 GitHub。":component9==WIFI_BATCH?"请搜索并连接 Wi-Fi。\n\n自动检查并安装可用更新。\n请保持供电，不要拔卡。":component9==2?"点击右上角的搜索网络。\n\n连接 Wi-Fi 后会检查所有版本，自动更新兼容性数据。":nx_install?"请搜索并连接 Wi-Fi。\n\n连接成功后将自动安装，请勿断电。":"搜索并连接 Wi-Fi 后保存到 SD:/nxboot。");
     gui_divider(win, GUI_DIVIDER_X, GUI_TOP, GUI_CONTENT_H);
 
     s_title = gui_label(win, &gui_font_30, GUI_COL_TEXT,
@@ -1581,7 +1590,7 @@ void gui_wifi_scan(void)
     s_task = NULL;
     autoTry13=afterAuto13=wantSave13=0;
     s_pick_ready=false;
-    prefs_load13();
+    read_prefs14();
     if(!preflight13())return;
     network13_t n;
     autoTry13=!disabled13&&profile13(&n)==1;
@@ -1591,3 +1600,68 @@ void gui_wifi_scan(void)
 }
 
 void status7(const char*t){lv_label_set_text(s_cx_note,t);gui_refresh_now();}
+
+static const char *URL_LOWER[] = {
+    "1","2","3","4","5","6","7","8","9","0","\n",
+    "q","w","e","r","t","y","u","i","o","p","\n",
+    "a","s","d","f","g","h","j","k","l","Del","\n",
+    "ABC","z","x","c","v","b","n","m",".","-","\n",
+    "#+=","/","\202取消","\202清空","\203保存","" };
+static const char *URL_UPPER[] = {
+    "1","2","3","4","5","6","7","8","9","0","\n",
+    "Q","W","E","R","T","Y","U","I","O","P","\n",
+    "A","S","D","F","G","H","J","K","L","Del","\n",
+    "abc","Z","X","C","V","B","N","M","_","+","\n",
+    "#+=","/","\202取消","\202清空","\203保存","" };
+/* The corner key is the way back, where "#+=" is on the letter maps. */
+static const char *URL_SYM[] = {
+    "!","@","#","$","%","^","&","*","(",")","\n",
+    "-","_","=","+","[","]","{","}",";",":","\n",
+    "'","\"",",",".","<",">","/","?","~","`","\n",
+    "ABC","\\","|","Del","\n",
+    "abc","/","\202取消","\202清空","\203保存","" };
+
+
+extern void gui_sources14(void);
+static lv_obj_t*dialog14,*ta14,*notice14,*button14;
+static int mode14;
+static lv_res_t url_key14(lv_obj_t*kb,const char*txt){
+ int save=!strcmp(txt,"保存");
+ if(save||!strcmp(txt,"取消")){
+  if(save){
+   settings14 c;defaults14(&c);
+   const char*v=lv_ta_get_text(ta14);
+   if(!url14(&c,v)||!*c.url){lv_label_set_text(notice14,"请填写有效的 HTTPS 地址");return LV_RES_OK;}
+   if(!set_source14(3,v,0,0)){lv_label_set_text(notice14,"无法保存，请检查 SD 卡");return LV_RES_OK;}
+  }
+  lv_group_focus_freeze(gui_group(),false);gui_keypad_grab(false);
+  lv_obj_del(dialog14);dialog14=NULL;
+  if(save)gui_show(gui_sources14);else lv_group_focus_obj(button14);
+  return LV_RES_INV;
+ }
+ if(!strcmp(txt,"清空"))lv_ta_set_text(ta14,"https://");
+ else if(!strcmp(txt,"Del"))lv_ta_del_char(ta14);
+ else if(!strcmp(txt,"abc")||!strcmp(txt,"ABC")||!strcmp(txt,"#+=")){
+  int corner=mode14==2||!strcmp(txt,"#+=");
+  mode14=!strcmp(txt,"ABC")?1:!strcmp(txt,"abc")?0:2;
+  lv_btnm_set_map(kb,mode14==1?URL_UPPER:mode14==2?URL_SYM:URL_LOWER);
+  _pw_select(kb,corner);
+ }else if(txt[0]&&!txt[1])lv_ta_add_char(ta14,(u8)txt[0]);
+ return LV_RES_OK;
+}
+void edit_url14(lv_obj_t*button,const char*url){
+ if(dialog14)return;
+ button14=button;dialog14=gui_dim();mode14=0;
+ lv_obj_t*card=gui_panel(dialog14,PW_X,PW_Y,PW_W,PW_H);
+ lv_obj_t*title=gui_label(card,&gui_font_30,GUI_COL_TEXT,"自定义地址");
+ lv_obj_set_pos(title,PW_PAD,PW_PAD);
+ notice14=gui_label(card,&gui_font_20,GUI_COL_HINT,"保存后启用此地址，地址变化时清除旧令牌");
+ lv_obj_align(notice14,NULL,LV_ALIGN_IN_TOP_RIGHT,-PW_PAD,PW_PAD+5);
+ ta14=lv_ta_create(card,NULL);lv_ta_set_one_line(ta14,true);
+ lv_ta_set_max_length(ta14,191);lv_obj_set_width(ta14,PW_W-2*PW_PAD);
+ lv_ta_set_text(ta14,*url?url:"https://");lv_obj_set_pos(ta14,PW_PAD,PW_PAD+50);
+ lv_obj_t*kb=lv_btnm_create(card,NULL);lv_btnm_set_map(kb,URL_LOWER);lv_btnm_set_action(kb,url_key14);
+ lv_obj_set_size(kb,PW_W-2*PW_PAD,PW_H-PW_KB_Y-PW_PAD);lv_obj_set_pos(kb,PW_PAD,PW_KB_Y);
+ lv_group_add_obj(gui_group(),kb);lv_group_focus_obj(kb);
+ lv_group_focus_freeze(gui_group(),true);gui_keypad_grab(true);
+}

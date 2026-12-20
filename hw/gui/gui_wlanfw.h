@@ -14,7 +14,7 @@
  * Contents/registered, each NCA's header decrypted until the wlan program
  * NCA turns up, its key area, its ExeFS (AES-CTR, PFS0), main's NSO header
  * and its LZ4 .data. Only the two WLAN blobs are cached. A card carrying
- * hwtest/wlan_fw.bin and hwtest/wlan_nvram.txt skips all of it.
+ * nxboot/wlan_fw.bin and nxboot/wlan_nvram.txt skips all of it.
  */
 #ifndef GUI_WLANFW_H
 #define GUI_WLANFW_H

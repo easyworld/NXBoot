@@ -15,36 +15,46 @@ extern int install_ok9(unsigned,unsigned,unsigned);
 #define install_ok9(c,v,cap) 1
 #endif
 #define MAXFILE (16u*1024*1024)
+static int old14;
+#define PATH14(name) (old14?"nxwifi/" name:"nxboot/" name)
+#if defined(SELF10) && !defined(SIM)
+extern int legacy_gui14(void);
+#define RUN_OLD14 legacy_gui14()
+#elif defined(SELF10) && defined(TEST_LEGACY14)
+#define RUN_OLD14 1
+#else
+#define RUN_OLD14 0
+#endif
 #ifdef SELF10
-#define ACTIVE "nxwifi/pendingX.dat"
-#define DONE "nxwifi/restoreX.dat"
-#define TEMP "nxwifi/prepareX.dat"
+#define ACTIVE PATH14("pendingX.dat")
+#define DONE PATH14("restoreX.dat")
+#define TEMP PATH14("prepareX.dat")
 #define nx_apply self_apply
 #define nx_success12 self_success12
 #define nx_recover self_recover
-#define BAK9 "nxwifi/x%d"
+#define BAK9 "x%d"
 #define MAGIC9 0x584e3130u
-static const char *const dest7[]={"nxwifi/gui.bin"};
-static const char *const dirs7[]={"nxwifi"};
+static const char *dest7[]={NULL};
+static const char *dirs7[]={NULL};
 #define N7 1
 #elif defined(HK9)
-#define ACTIVE "nxwifi/pendingH.dat"
-#define DONE "nxwifi/restoreH.dat"
-#define TEMP "nxwifi/prepareH.dat"
+#define ACTIVE PATH14("pendingH.dat")
+#define DONE PATH14("restoreH.dat")
+#define TEMP PATH14("prepareH.dat")
 #define nx_apply hk_apply
 #define nx_success12 hk_success12
 #define nx_recover hk_recover
-#define BAK9 "nxwifi/h%d"
+#define BAK9 "h%d"
 #define MAGIC9 0x39484B4Eu
 static const char *const dest7[]={"bootloader/sys/emummc.kipm","bootloader/sys/l4t/bpmpfw.bin","bootloader/sys/l4t/bpmpfw_b01.bin","bootloader/sys/l4t/mtc_tbl_b01.bin","bootloader/sys/l4t/sc7entry.bin","bootloader/sys/l4t/sc7exit.bin","bootloader/sys/l4t/sc7exit_b01.bin","bootloader/sys/libsys_lp0.bso","bootloader/sys/libsys_minerva.bso","bootloader/sys/nyx.bin","bootloader/sys/res.pak","bootloader/sys/thk.bin","bootloader/update.bin"};
 static const char *const dirs7[]={"bootloader","bootloader/sys","bootloader/sys/l4t","bootloader/ini","bootloader/res","bootloader/payloads"};
 #define N7 13
 #else
-#define BAK9 "nxwifi/b%d"
+#define BAK9 "b%d"
 #define MAGIC9 0x3742584eu
-#define ACTIVE "nxwifi/pending7.dat"
-#define DONE "nxwifi/restore7.dat"
-#define TEMP "nxwifi/prepare7.dat"
+#define ACTIVE PATH14("pending7.dat")
+#define DONE PATH14("restore7.dat")
+#define TEMP PATH14("prepare7.dat")
 static const char *const dest7[]={
  "atmosphere/config_templates/exosphere.ini","atmosphere/config_templates/override_config.ini",
  "atmosphere/config_templates/stratosphere.ini","atmosphere/config_templates/system_settings.ini",
@@ -86,8 +96,15 @@ static int put7(const char*p,const void*b,u32 n,u32 crc){
  int ok=f_write(&f,b,n,&out)==FR_OK&&out==n;
  return f_close(&f)==FR_OK&&ok&&read7(p,scratch,n)&&crc7(scratch,n)==crc;
 }
+static void select14(int old){
+ old14=old;
+#ifdef SELF10
+ dest7[0]=PATH14("gui.bin");
+ dirs7[0]=old?"nxwifi":"nxboot";
+#endif
+}
 static void slot7(char*p,int i,char type){
- s_printf(p,BAK9 "/%c%d.bin",j7.id,type,i);
+ s_printf(p,PATH14(BAK9 "/%c%d.bin"),j7.id,type,i);
 }
 static int valid7(const char*p){
  return read7(p,&j7,sizeof j7)&&j7.magic==MAGIC9&&j7.id<10000&&
@@ -146,18 +163,80 @@ static int discard_prepare12(void){
    if(state7(p,&size)!=1||size!=j7.oldsz[i])return 0;
   }else if(j7.oldsz[i]||j7.oldcrc[i])return 0;
  }
- if(state7("nxwifi/pending7.dat",NULL)!=0||
+ if(state7("nxboot/pending7.dat",NULL)!=0||
+    state7("nxboot/pendingH.dat",NULL)!=0||
+    state7("nxboot/pendingX.dat",NULL)!=0||
+    state7("nxwifi/pending7.dat",NULL)!=0||
     state7("nxwifi/pendingH.dat",NULL)!=0||
     state7("nxwifi/pendingX.dat",NULL)!=0)return 0;
  return f_unlink(TEMP)==FR_OK;
 }
-int nx_recover(int manual){
- crc_init();
+static int recover_at14(int manual){
  int st=state7(ACTIVE,NULL);
  if(st<0||(st&&manual))return -1;
  if(!st&&!manual){discard_prepare12();return 0;}
  scratch=malloc(MAXFILE);if(!scratch)return -1;
  int ok=restore7(manual);free(scratch);return ok?1:-1;
+}
+#ifndef SELF10
+/* Only the active, referenced rollback slot migrates. Old and new GUI
+ * slots must never be merged; they describe different live files.
+ * If power is lost after moving a folder, revalidate each referenced
+ * backup under the destination before moving its marker on the next boot. */
+static int backups14(void){
+ char p[64];
+ if(!j7.version||(j7.exists>>N7))return 0;
+ scratch=malloc(MAXFILE);if(!scratch)return 0;
+ int ok=1;
+ for(int i=0;i<N7&&ok;i++)if(j7.exists&(1u<<i)){
+  slot7(p,i,'o');
+  ok=matches7(p,j7.oldsz[i],j7.oldcrc[i]);
+ }
+ free(scratch);return ok;
+}
+static void migrate_done14(void){
+ select14(0);if(state7(DONE,NULL)!=0)return;
+ const char *dest=DONE;
+ select14(1);if(state7(DONE,NULL)!=1||!valid7(DONE))return;
+ const char *src=DONE;
+ char prev[48],now[48];FILINFO fi;
+ s_printf(prev,"nxwifi/" BAK9,j7.id);s_printf(now,"nxboot/" BAK9,j7.id);
+ FRESULT r=f_stat(prev,&fi);
+ if(r==FR_OK){
+  if(!(fi.fattrib&AM_DIR)||f_stat(now,&fi)!=FR_NO_FILE||!backups14())return;
+  if(f_rename(prev,now)!=FR_OK)return;
+ }else if(r!=FR_NO_FILE)return;
+ select14(0);
+ if(f_stat(now,&fi)==FR_OK&&(fi.fattrib&AM_DIR)&&backups14())
+  f_rename(src,dest);
+}
+#endif
+int nx_recover(int manual){
+ crc_init();
+ select14(1);int old_pending=state7(ACTIVE,NULL);
+ select14(0);int pending=state7(ACTIVE,NULL);
+ if(pending<0||old_pending<0)return -1;
+ if(manual){
+  if(old_pending||pending)return -1;
+#ifdef SELF10
+  select14(RUN_OLD14);
+#else
+  if(!state7(DONE,NULL))select14(1);
+#endif
+  return recover_at14(1);
+ }
+#ifndef SELF10
+ if(old_pending&&pending)return -1;
+#endif
+ select14(1);int a=recover_at14(0);
+ if(a<0)return -1;
+ select14(0);int b=recover_at14(0);
+ if(b<0)return -1;
+#ifndef SELF10
+ migrate_done14();
+#endif
+ select14(RUN_OLD14);
+ return a||b;
 }
 static const char*apply7(const u8*z,u32 len,u32 version,u32 required){
  if(!required)return "Unknown HOS. Download only.";
@@ -169,7 +248,7 @@ static const char*apply7(const u8*z,u32 len,u32 version,u32 required){
  memset(&j7,0,sizeof j7);j7.magic=MAGIC9;j7.version=version;
  char p[64];
  for(;j7.id<10000;j7.id++){
-  s_printf(p,BAK9 "",j7.id);FRESULT r=f_mkdir(p);
+  s_printf(p,PATH14(BAK9),j7.id);FRESULT r=f_mkdir(p);
   if(r==FR_OK)break;
   if(r!=FR_EXIST)return "Cannot create backup folder";
  }
@@ -192,7 +271,14 @@ static const char*apply7(const u8*z,u32 len,u32 version,u32 required){
   char duplicate[56];s_printf(duplicate,"hekate_ctcaer_%d.%d.%d.bin",version>>24,(version>>16)&255,(version>>8)&255);
   if(n==strlen(duplicate)&&!memcmp(name,duplicate,n))continue;
 #endif
+#ifdef SELF10
+  /* Old clients require the historical ZIP member. Never use a member
+   * name to select a destination on disk. */
+  int i=!((n==sizeof("nxwifi/gui.bin")-1&&!memcmp(name,"nxwifi/gui.bin",n))||
+          (n==sizeof("nxboot/gui.bin")-1&&!memcmp(name,"nxboot/gui.bin",n)));
+#else
   int i=0;while(i<N7&&(strlen(dest7[i])!=n||memcmp(name,dest7[i],n)))i++;
+#endif
   if(i==N7||(mask&(1u<<i))||!size||(total+=size)>40*1024*1024)return "Unsupported ZIP file list";
   mask|=1u<<i;j7.sz[i]=size;j7.crc[i]=crc;
   if(method==0&&comp==size)memcpy(scratch,z+pos,size);
@@ -228,8 +314,8 @@ static const char*apply7(const u8*z,u32 len,u32 version,u32 required){
   if(!read7(dest7[i],scratch,j7.oldsz[i]))return "Backup read failed";
 #ifdef SELF10
   if(j7.oldsz[i]<16||rd(scratch+4)!=0x55475748||rd(scratch+8)!=0x81000000+j7.oldsz[i])return "Invalid current GUI";
-  if(state7("nxwifi/rescue.bin",NULL)==1&&f_unlink("nxwifi/rescue.bin")!=FR_OK)return "Rescue slot busy";
-  if(!put7("nxwifi/rescue.bin",scratch,j7.oldsz[i],crc7(scratch,j7.oldsz[i])))return "Rescue copy failed";
+  if(state7(PATH14("rescue.bin"),NULL)==1&&f_unlink(PATH14("rescue.bin"))!=FR_OK)return "Rescue slot busy";
+  if(!put7(PATH14("rescue.bin"),scratch,j7.oldsz[i],crc7(scratch,j7.oldsz[i])))return "Rescue copy failed";
 #endif
   j7.exists|=1u<<i;j7.oldcrc[i]=crc7(scratch,j7.oldsz[i]);slot7(p,i,'o');
   if(!put7(p,scratch,j7.oldsz[i],j7.oldcrc[i]))return "Backup failed. Check SD space";
@@ -259,6 +345,10 @@ undo:
  return restore7(0)?"Failed. Backup restored.":"Recovery pending. Restart NX Boot";
 }
 const char *nx_apply(const u8*z,u32 n,u32 v,u32 required){
- committed12=0;crc_init();scratch=malloc(MAXFILE);if(!scratch)return "No extraction memory";
+ committed12=0;crc_init();
+ select14(!RUN_OLD14);
+ if(state7(ACTIVE,NULL)!=0)return "Pending recovery. Restart NX Boot";
+ select14(RUN_OLD14);
+ scratch=malloc(MAXFILE);if(!scratch)return "No extraction memory";
  const char*s=apply7(z,n,v,required);free(scratch);return s;
 }

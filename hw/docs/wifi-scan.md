@@ -181,21 +181,23 @@ a console whose eMMC will not read, a bench without that console's keys,
 or the emulator, which has no HOS at all - the card can carry them
 instead:
 
-    hwtest/wlan_fw.bin     the firmware, as nx-fwextract writes it
-    hwtest/wlan_nvram.txt  the NVRAM text
+    nxboot/wlan_fw.bin     the firmware, as nx-fwextract writes it
+    nxboot/wlan_nvram.txt  the NVRAM text
 
-Both are needed: the chip does not start without its NVRAM, so a card
-with the firmware alone stops there and says so. With both, they are used
-as they are and the eMMC is not touched; the Steps column says `firmware from the SD card` so a run is
-never ambiguous about where its firmware came from.
+The loader checks both files together. If neither new file exists, it
+copies a valid pair from the legacy hwtest directory on first Wi-Fi use
+and retains the originals. It can still load that legacy pair if the new
+location is incomplete, invalid or read-only. It never combines files
+from two locations or replaces an existing file. For a partial pair,
+check both folders and keep a backup before correcting it.
 
 ## What it needs
 
 - `sd:/switch/prod.keys`, as Lockpick_RCM writes it: `bis_key_02`,
   `header_key` and the `key_area_key_<kind>_<rev>` for the wlan NCA's key
   generation. Lockpick_RCM is on Home when its payload is on the card.
-- A readable SYSTEM partition. Nothing is written to the eMMC or the SD
-  card.
+- A readable SYSTEM partition. SYSTEM stays read-only. New WLAN cache files are
+  saved under nxboot/.
 - A GUI built with an aarch64 compiler (CI's build is). Without one the
   screen says the image was not built.
 

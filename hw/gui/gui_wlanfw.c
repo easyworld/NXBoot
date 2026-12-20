@@ -376,10 +376,10 @@ static int _nca_read(fat_t *f, const nca_t *n, u64 abs, u8 *dst, u32 len)
 static const char *s_kak_kind[] = { "application", "ocean", "system" };
 
 /* Only cache the WLAN payload and NVRAM. Never replace an existing pair. */
-#define WF_PATH "hwtest/wlan_fw.bin"
-#define NV_PATH "hwtest/wlan_nvram.txt"
-#define WF_TMP "hwtest/wlan_fw.tmp"
-#define NV_TMP "hwtest/wlan_nvram.tmp"
+#define WF_PATH "nxboot/wlan_fw.bin"
+#define NV_PATH "nxboot/wlan_nvram.txt"
+#define WF_TMP "nxboot/wlan_fw.tmp"
+#define NV_TMP "nxboot/wlan_nvram.tmp"
 static int absent(FRESULT r){return r==FR_NO_FILE||r==FR_NO_PATH;}
 static int marker(const u8 *p,u32 n,const char *s){
     u32 k=strlen(s);
@@ -392,15 +392,15 @@ static int pair_valid(const wlanfw_t *w){
         marker(w->fw,1024,"DBPP") && marker(w->fw,w->fw_len,"4356a3-roml") &&
         !memcmp(w->nvram,"NVRAMRev=",9);
 }
-static int cache_load(wlanfw_t *w){
+static int load_pair14(wlanfw_t *w,const char *wf,const char *nv){
     FILINFO a,b;
-    FRESULT ra=f_stat(WF_PATH,&a),rb=f_stat(NV_PATH,&b);
+    FRESULT ra=f_stat(wf,&a),rb=f_stat(nv,&b);
     if(absent(ra)&&absent(rb))return 0;
     if(ra!=FR_OK||rb!=FR_OK)return -1;
     if((a.fattrib|b.fattrib)&AM_DIR || a.fsize<0x20000 || a.fsize>0x100000 ||
        b.fsize<64 || b.fsize>0x8000)return -1;
-    w->fw=sd_file_read(WF_PATH,&w->fw_len);
-    w->nvram=sd_file_read(NV_PATH,&w->nvram_len);
+    w->fw=sd_file_read(wf,&w->fw_len);
+    w->nvram=sd_file_read(nv,&w->nvram_len);
     if(w->fw_len==a.fsize && w->nvram_len==b.fsize && pair_valid(w))return 1;
     free(w->fw);free(w->nvram);memset(w,0,sizeof(*w));return -1;
 }
@@ -420,7 +420,7 @@ static int stage_blob(const char *path,const u8 *p,u32 n){
 }
 static int cache_save(const wlanfw_t *w){
     if(!pair_valid(w))return 0;
-    FRESULT r=f_mkdir("hwtest");
+    FRESULT r=f_mkdir("nxboot");
     if(r!=FR_OK && r!=FR_EXIST)return 0;
     FILINFO info;
     if(f_stat(WF_PATH,&info)!=FR_NO_FILE || f_stat(NV_PATH,&info)!=FR_NO_FILE)return 0;
@@ -428,6 +428,23 @@ static int cache_save(const wlanfw_t *w){
     if(!stage_blob(NV_TMP,w->nvram,w->nvram_len)){f_unlink(WF_TMP);return 0;}
     if(f_rename(WF_TMP,WF_PATH)!=FR_OK){f_unlink(WF_TMP);f_unlink(NV_TMP);return 0;}
     if(f_rename(NV_TMP,NV_PATH)!=FR_OK){f_unlink(WF_PATH);f_unlink(NV_TMP);return 0;}
+    return 1;
+}
+
+static int cache_load(wlanfw_t *out){
+    int primary=load_pair14(out,WF_PATH,NV_PATH);
+    if(primary==1){
+        out->source="SD / nxboot";
+        _step("Source: SD /nxboot");
+        s_printf(out->fw_tail,"sd:/" WF_PATH);
+        return 1;
+    }
+    int old=load_pair14(out,"hwtest/wlan_fw.bin","hwtest/wlan_nvram.txt");
+    if(old!=1)return primary<0||old<0?-1:0;
+    int moved=primary==0&&cache_save(out);
+    out->source=moved?"hwtest -> nxboot":"SD / hwtest";
+    _step(moved?"Copied pair to /nxboot":"Using legacy pair. Files kept.");
+    s_printf(out->fw_tail,"sd:/hwtest/wlan_fw.bin");
     return 1;
 }
 
@@ -456,12 +473,7 @@ int wlanfw_extract(wlanfw_t *out, char *why, u32 why_len,
     if (!g_sd_ok || sd_mount()) return _fail("No SD card");
     int cached=cache_load(out);
     if(cached<0)return _fail("Partial/invalid cache. Files kept.");
-    if(cached){
-        out->source="SD cache";
-        _step("Source: SD /hwtest (kept)");
-        s_printf(out->fw_tail,"sd:/hwtest/wlan_fw.bin");
-        return 0;
-    }
+    if(cached)return 0;
     FILINFO info;
     FRESULT kr=f_stat("switch/prod.keys",&info);
     if(absent(kr)){_fail("No local prod.keys or cache");return -2;}
@@ -690,7 +702,7 @@ out:
     if(!ret){
         if(cache_save(out)){
             out->source="SYSTEM / saved";
-            _step("Saved both files to /hwtest");
+            _step("Saved both files to /nxboot");
         } else {
             out->source="SYSTEM / NOT SAVED";
             _step("Cache failed. Using RAM only");

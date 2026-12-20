@@ -1,7 +1,7 @@
 /*
  * GUI stage entry.
  *
- * hwtest.bin reads hwtest/gui.bin off the SD card, copies it to its link
+ * NXBoot.bin reads nxboot/gui.bin off the SD card, copies it to its link
  * address (GUI_LOAD_ADDR in gui/link.ld) and jumps to the first word, so
  * unlike an RCM payload this never has to relocate itself. The header after
  * the branch is what hwtest.bin checks before it jumps: a file that is not
@@ -9,7 +9,7 @@
  * runs instead.
  *
  * State on arrival: hw_init done, DRAM trained, display up, BPMP MMU off.
- * R0 is GUI_ARGS_MAGIC and R1 the panel's id, which bdk's display code in
+ * R0 is GUI_ARGS_MAGIC (or NX14) and R1 the panel's id, which bdk's display code in
  * this stage needs and never reads itself; they are kept in gui_boot_args
  * past the BSS clear.
  */
@@ -30,6 +30,7 @@ _start:
 	.word 0x55475748              /* "HWGU", checked by hwtest.bin       */
 	.word __ipl_end               /* end of the loaded image ...         */
 	.word __ipl_start             /* ... and where it has to be loaded   */
+	.word 0x3431584e              /* "NX14", supports path handoff      */
 
 _gui_entry:
 	/* Stack in IRAM: hwtest.bin's own image is no longer needed. */

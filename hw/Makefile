@@ -303,7 +303,7 @@ $(DEFAULT_BIN): $(DEFAULT_DIR)/loader.elf
 #
 # The touch / Joy-Con front end, built with bdk's LVGL as Nyx is. It is far
 # past the RCM ceiling, so it does not ship as a payload: it goes on the SD
-# card as hwtest/gui.bin, and hwtest.bin loads it into DRAM and jumps to it
+# card as nxboot/gui.bin, and hwtest.bin loads it into DRAM and jumps to it
 # (ui_boot_gui). Same probes as the payload; no hw_init of its own, since
 # hwtest.bin has already done it by then.
 #
@@ -433,7 +433,7 @@ $(GUI_DIR)/gui.elf: $(GUI_OBJS) gui/link.ld
 
 $(GUI_BIN): $(GUI_DIR)/gui.elf
 	$(OBJCOPY) -O binary $< $@
-	@printf '   built %s (%s bytes) - copy to SD as hwtest/gui.bin\n' $@ $$(stat -c%s $@)
+	@printf '   built %s (%s bytes) - copy to SD as nxboot/gui.bin\n' $@ $$(stat -c%s $@)
 
 -include $(wildcard $(DEFAULT_DIR)/*.d)
 -include $(wildcard $(GUI_DIR)/*.d)

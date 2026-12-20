@@ -20,12 +20,12 @@ unsigned board13(void){
     device13(bytes,0x31444942u);
     memcpy(&id,bytes,4);crypto_wipe(bytes,sizeof bytes);return id;
 }
-#define PROFILE13 "nxwifi/wifi.dat"
-#define STAGE13 "nxwifi/wifi.new"
-#define PREV13 "nxwifi/wifi.old"
-#define OPTIONS13 "nxwifi/prefs.dat"
-#define OPT_OLD13 "nxwifi/prefs.old"
-#define OPT_NEW13 "nxwifi/prefs.new"
+#define PROFILE13 "nxboot/wifi.dat"
+#define STAGE13 "nxboot/wifi.new"
+#define PREV13 "nxboot/wifi.old"
+#define OPTIONS13 "nxboot/prefs.dat"
+#define OPT_OLD13 "nxboot/prefs.old"
+#define OPT_NEW13 "nxboot/prefs.new"
 static int erase13(const char *path);
 typedef struct {char ssid[33];u8 psk[32];} network13_t;
 typedef struct {u8 magic[4],nonce[24],mac[16],data[sizeof(network13_t)];} sealed13_t;
@@ -81,7 +81,10 @@ static int erase13(const char *path){
 static int forget13(void){
     if(!g_sd_ok||sd_mount())return 0;
     /* Never let interrupted deletion restore a previous credential. */
-    return erase13(PREV13)&&erase13(STAGE13)&&erase13(PROFILE13);
+    /* Also clear legacy slots when explicitly forgetting this network.
+     * Otherwise a pre-migration .old could resurrect it on next boot. */
+    return erase13("nxwifi/wifi.old")&&erase13("nxwifi/wifi.new")&&erase13("nxwifi/wifi.dat")&&
+           erase13(PREV13)&&erase13(STAGE13)&&erase13(PROFILE13);
 }
 static int profile13(network13_t *out){
     memset(out,0,sizeof *out);

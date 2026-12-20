@@ -4,7 +4,7 @@ static const char *clock_source;
 #define NYX13 "bootloader/nyx.ini"
 #define OLD13 "bootloader/nxbtime.old"
 #define NEW13 "bootloader/nxbtime.new"
-#define TX13 "nxwifi/nyxclock.txn"
+#define TX13 "nxboot/nyxclock.txn"
 #define MAX_INI13 8192u
 static u8 original13[MAX_INI13],edited13[MAX_INI13],check13[MAX_INI13];
 static int read_time13(const char *path,void*dst,unsigned max){
@@ -34,7 +34,7 @@ static u32 rtc13(rtc_time_t *t){
     return check.year==t->year&&check.month==t->month&&check.day==t->day?raw:0;
 }
 typedef struct {u32 magic,id,seq,rtc,utc,crc;} stamp13;
-static const char *const slots13[]={"nxwifi/clockA.dat","nxwifi/clockB.dat"};
+static const char *const slots13[]={"nxboot/clockA.dat","nxboot/clockB.dat"};
 static u32 checksum13(const void *p,u32 len){return crc32_calc(0,(const u8*)p,len);}
 static int load_stamp13(stamp13 *best){
     int slot=-1;

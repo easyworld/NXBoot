@@ -5,6 +5,7 @@
 #include <storage/emmc.h>
 #include <utils/util.h>
 #include <strings.h>
+#include "layout14.h"
 extern void gui_launcher(void);
 extern void gui_network13(void);
 unsigned nx_install,nx_required,nx_installed;
@@ -18,7 +19,7 @@ unsigned component9;
 extern int self_recover(int);
 extern unsigned latest10(unsigned);
 extern void load10(void);
-#define SELFVER 0x000d0000u
+#define SELFVER 0x000e0000u
 static unsigned on_sd12=SELFVER;
 void self_version12(unsigned v){on_sd12=v;}
 extern void db_load9(void);
@@ -440,6 +441,7 @@ static void read_versions(void){
  memset(slot,0,sizeof slot);config13=0;
  nextra=pos=0;strcpy(realtext,"Unknown");
  if(!g_sd_ok||sd_mount())return;
+ migrate14();
  extern void recover_time13(void);recover_time13();
  recovery=recover_all();db_load9();load10();hkver=hk_scan();package();
  real9=sysver(realtext);enumerate9();entries();scan_extra();
@@ -516,7 +518,9 @@ static lv_res_t check11(lv_obj_t*b){
  if(recovery<0){lv_label_set_text(msg,"请检查 SD 卡并重启。");return LV_RES_OK;}
  component9=2;nx_install=0;gui_show(gui_wifi_scan);return LV_RES_INV;
 }
+void gui_sources14(void);
 void wifi_back11(void){
+ if(component9==5){gui_sources14();return;}
  if(component9==4||!expert11)gui_launcher();
  else if(component9==2)gui_updates();
  else component_page9();
@@ -581,7 +585,11 @@ void component_page9(void){
  lv_obj_t*first=tile8(w,0,ICON_WIFI,"仅下载","保存到 SD 卡","不安装",BLUE8,wifi);
  tile8(w,1,ICON_REFRESH,"更新或重装","安装前自动备份",component9==3?"验证签名":"先检查兼容性",MINT8,automatic);
  FILINFO log;
- int backup=recovery>=0&&f_stat(component9==3?"nxwifi/restoreX.dat":component9?"nxwifi/restoreH.dat":"nxwifi/restore7.dat",&log)==FR_OK;
+ const char *marker=component9==3?(legacy_gui14()?"nxwifi/restoreX.dat":"nxboot/restoreX.dat"):
+                     component9?"nxboot/restoreH.dat":"nxboot/restore7.dat";
+ int backup=recovery>=0&&f_stat(marker,&log)==FR_OK;
+ if(!backup&&recovery>=0&&component9!=3&&state14(marker)==0)
+     backup=f_stat(component9?"nxwifi/restoreH.dat":"nxwifi/restore7.dat",&log)==FR_OK;
  tile8(w,2,ICON_SHIELD,"回滚","恢复更新前的文件",backup?"已有备份":"暂无备份",backup?GOLD8:DIM8,backup?rollback:unavailable8);
  txt8(w,&gui_font_20,DIM8,component9==3?"仅更新界面。启动时按住音量加键可尝试载入备份。":component9?"更新 Hekate 和 Nyx，保留启动配置和其他工具。":"会替换系统组件和同名工具，请先备份自定义文件。",52,495);
  footer8(w,"更新时请保持供电。安装完成后请重启启动器。");
@@ -597,7 +605,7 @@ static void advanced11(void){
  s_printf(v,"AMS %s    /    Hekate %s",av,hv);
  heading8(w,"启动与维护",v);
  actions[0]=row11(w,52,158,576,ICON_COGS,"Hekate","进入引导菜单",MINT8,ask);
- row11(w,652,158,576,ICON_WIFI,"网络与时间","自动连接和时间同步",BLUE8,network13);
+ row11(w,652,158,576,ICON_WIFI,"网络与时间","自动连接、时间同步和下载源",BLUE8,network13);
  row11(w,52,288,576,ICON_LIST,"其他启动工具","选择 SD 卡中的 payload",BLUE8,files_open8);
  row11(w,652,288,576,ICON_REFRESH,"单项更新","单独下载、安装或恢复备份",BLUE8,manage11);
  row11(w,52,418,576,ICON_WRENCH,"硬件检测","打开英文工具箱",DIM8,hw11);
@@ -613,7 +621,7 @@ static lv_res_t emu11(lv_obj_t*b){
  return select9(b);
 }
 void gui_launcher(void){
- lv_obj_t*w=page8("NX Boot    /    0.13.0",1);
+ lv_obj_t*w=page8("NX Boot    /    0.14.0",1);
  gui_set_back(advanced11);
  expert11=0;component9=0;read_versions();
  heading8(w,"选择要进入的系统","");
@@ -683,8 +691,10 @@ static lv_res_t eraseAsk13(lv_obj_t*b){
  gui_mbox("忘记此网络？\n下次连接时需重新输入密码。",labels,erase_choice13);
  return LV_RES_OK;
 }
+static lv_res_t sources14(lv_obj_t*b){(void)b;gui_show(gui_sources14);return LV_RES_INV;}
 void gui_network13(void){
  lv_obj_t*w=page8("网络与时间",0);gui_set_back(advanced_back13);
+ gui_win_btn(w,ICON_SDCARD " 下载源",sources14);
  char ssid[70],time[128];
  has13=network_info13(ssid,&disable13,&settingZone13,time);
  heading8(w,"Wi-Fi",has13>0?"已记住一个网络":has13<0?"连接信息不可用":"尚未记住网络");
@@ -709,3 +719,39 @@ void gui_network13(void){
  lv_group_focus_obj(autoKey13);
 }
 
+
+extern int source_info14(char*,int*,int*);
+extern int set_source14(int,const char*,int,int);
+extern void edit_url14(lv_obj_t*,const char*);
+static char prefix14[192];
+static int active14,fallback14,valid14;
+static lv_res_t pick14(lv_obj_t*b){
+ if(!valid14){lv_label_set_text(msg,"请先检查 SD:/nxboot/config.ini，原文件已保留。");return LV_RES_OK;}
+ if(b==actions[3]||(b==actions[1]&&!*prefix14)){
+  edit_url14(b,prefix14);return LV_RES_OK;
+ }
+ if(b==actions[4]){
+  if(!*prefix14){lv_label_set_text(msg,"请先填写自定义地址。");return LV_RES_OK;}
+  component9=5;expert11=0;nx_install=0;gui_show(gui_wifi_scan);return LV_RES_INV;
+ }
+ int n=b==actions[0]?0:b==actions[1]?1:2;
+ if(!set_source14(n,NULL,0,0)){lv_label_set_text(msg,"设置未保存，请检查 SD 卡。");return LV_RES_OK;}
+ gui_show(gui_sources14);return LV_RES_INV;
+}
+void gui_sources14(void){
+ lv_obj_t*w=page8("下载源",0);gui_set_back(gui_network13);
+ component9=0;expert11=1;
+ valid14=source_info14(prefix14,&active14,&fallback14);
+ heading8(w,"选择下载源",valid14?(active14?"正在使用自定义源":"正在使用 GitHub"):"配置文件不可用");
+ actions[0]=row11(w,52,152,576,ICON_SHIELD,"GitHub",active14?"默认下载源":"已选择    /    默认下载源",active14?DIM8:MINT8,pick14);
+ actions[1]=row11(w,652,152,576,ICON_COGS,"自定义源",active14?"已选择    /    HTTPS":"使用自己的服务器",active14?MINT8:DIM8,pick14);
+ actions[3]=row11(w,52,285,1176,ICON_SDCARD,"自定义地址",NULL,BLUE8,pick14);
+ lv_obj_t*label=lv_obj_get_child(actions[3],lv_obj_get_child(actions[3],NULL));
+ lv_obj_set_y(label,19);
+ lv_obj_t*url=txt8(actions[3],&gui_font_20,DIM8,*prefix14?prefix14:"点按填写 HTTPS 地址，保存后自动启用",89,62);
+ lv_label_set_long_mode(url,LV_LABEL_LONG_DOT);lv_obj_set_size(url,980,30);
+ actions[2]=row11(w,52,418,576,ICON_REFRESH,"失败时使用 GitHub",fallback14?"已开启    /    仅对自定义源生效":"已关闭",fallback14?MINT8:DIM8,pick14);
+ actions[4]=row11(w,652,418,576,ICON_WIFI,"测试自定义源","验证签名清单，不安装更新",BLUE8,pick14);
+ footer8(w,valid14?"私人令牌请在 SD:/nxboot/config.ini 设置。修改地址会清除旧令牌。":"请检查 SD:/nxboot/config.ini，原文件已保留。");
+ lv_group_focus_obj(actions[active14?1:0]);
+}

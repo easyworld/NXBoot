@@ -278,14 +278,20 @@ void ui_boot_gui(void)
     if (!sdmmc_get_sd_inserted() || sd_mount())
         return;
     FILINFO pending;
-    int rescue=(btn_read()&BTN_VOL_UP)||f_stat("nxwifi/pendingX.dat",&pending)==FR_OK;
-    u32 *img=NULL;
-    for(int attempt=0;attempt<2;attempt++){
-        const char *path=(rescue^attempt)?"nxwifi/rescue.bin":"nxwifi/gui.bin";
+    int force=(btn_read()&BTN_VOL_UP)!=0;
+    const char *const images[]={"nxboot/gui.bin","nxboot/rescue.bin","nxwifi/gui.bin","nxwifi/rescue.bin"};
+    const char *const journals[]={"nxboot/pendingX.dat","nxwifi/pendingX.dat"};
+    u32 *img=NULL, args=GUI_ARGS_MAGIC;
+    for(int attempt=0;attempt<4;attempt++){
+        int rescue=force||f_stat(journals[attempt>>1],&pending)==FR_OK;
+        const char *path=images[attempt^rescue];
         FILINFO fi;
-        if(f_stat(path,&fi)!=FR_OK||fi.fsize<16||fi.fsize>0x700000)continue;
+        if(f_stat(path,&fi)!=FR_OK||(fi.fattrib&AM_DIR)||fi.fsize<16||fi.fsize>0x700000)continue;
         img=sd_file_read(path,&size);
-        if(img&&size==fi.fsize&&img[1]==GUI_MAGIC&&img[3]==NYX_LOAD_ADDR&&img[2]==NYX_LOAD_ADDR+size)break;
+        if(img&&size==fi.fsize&&img[1]==GUI_MAGIC&&img[3]==NYX_LOAD_ADDR&&img[2]==NYX_LOAD_ADDR+size){
+            if(attempt<2&&size>=20&&img[4]==0x3431584eu)args=img[4];
+            break;
+        }
         if(img)free(img);
         img=NULL;
     }
@@ -301,7 +307,7 @@ void ui_boot_gui(void)
     u32 panel = display_get_verbose_panel_id();
     memcpy((void *)dst, img, size);
     bpmp_mmu_disable();
-    ((void (*)(u32, u32))dst)(GUI_ARGS_MAGIC, panel);
+    ((void (*)(u32, u32))dst)(args, panel);
 }
 
 /* A payload read off the SD card, from the first of the paths that holds

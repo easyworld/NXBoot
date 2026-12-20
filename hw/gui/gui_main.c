@@ -642,12 +642,14 @@ void gui_fonts_init(void)
 
 /* R0 and R1 as hwtest.bin jumped here (gui/start.S). */
 u32 gui_boot_args[2];
+/* Old payloads know only nxwifi/gui.bin and its original rescue slot. */
+int legacy_gui14(void){return gui_boot_args[0]!=0x3431584eu;}
 
 void ipl_main(void)
 {
     /* The panel's id first: bdk's display calls branch on it (an OLED's
      * brightness goes over DSI). An older hwtest.bin passes none. */
-    if (gui_boot_args[0] == GUI_ARGS_MAGIC)
+    if (gui_boot_args[0] == GUI_ARGS_MAGIC || !legacy_gui14())
         panel_id_set(gui_boot_args[1]);
     else
         panel_id_lost();

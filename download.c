@@ -24,6 +24,8 @@ extern int radio_send(const unsigned char*,uint16_t,const unsigned char*,uint32_
 static struct netif nic;
 static uint32_t base,activity,random_state,deadline12;
 static int failed;
+static unsigned connect_ms14, retries14, package14;
+static int custom14;
 
 static unsigned generation;
 static int ready;
@@ -35,7 +37,7 @@ uint32_t platform_rand(void){random_state^=random_state<<13;random_state^=random
 static void pump(void){
  radio_poll();sys_check_timeouts();
  W->elapsed=sys_now();
- if((sys_now()-activity>(W->phase<5?15000u:45000u))||sys_now()>deadline12)failed=1;
+ if((sys_now()-activity>(W->phase<5?connect_ms14:45000u))||sys_now()>deadline12)failed=1;
 }
 void download_rx(const unsigned char*b,uint32_t n){
  if(!ready||n<14||n>1514)return;
@@ -109,6 +111,72 @@ static void number(char *s,unsigned n){
  while(i)*s++=rev[--i];
  *s=0;
 }
+/* The configured prefix is not an arbitrary URL template. Only the fixed
+ * catalog name or decimal versions from a signed catalog can follow it. */
+static int alnum14(char c){
+ return (c>='a'&&c<='z')||(c>='A'&&c<='Z')||(c>='0'&&c<='9');
+}
+static int safe_prefix14(const char *s){
+ unsigned len=0;
+ while(len<sizeof W->source_url&&s[len])len++;
+ if(len==sizeof W->source_url||len<12||s[len-1]!='/'||strncmp(s,"https://",8))return 0;
+ const char *p=s+8,*start=p;
+ unsigned dots=0;
+ int alpha=0;
+ for(;*p!='/';p++){
+  if(*p=='.'){
+   if(p==start||p[-1]=='-')return 0;
+   dots++;start=p+1;alpha=0;
+  }else{
+   if(p-start>=63||(!alnum14(*p)&&(*p!='-'||p==start)))return 0;
+   if((*p|32)>='a'&&(*p|32)<='z')alpha=1;
+  }
+ }
+ if(!dots||!alpha||p==start||p[-1]=='-')return 0;
+ start=++p;
+ for(;*p;p++){
+  if(*p=='/'){
+   if(p==start||(p-start==1&&start[0]=='.')||(p-start==2&&!memcmp(start,"..",2)))return 0;
+   start=p+1;
+  }else if(!alnum14(*p)&&*p!='.'&&*p!='_'&&*p!='-'&&*p!='~')return 0;
+ }
+ return 1;
+}
+static int safe_token14(const char *s){
+ for(unsigned i=0;i<sizeof W->source_token;i++){
+  char c=s[i];
+  if(!c)return 1;
+  if(!alnum14(c)&&c!='-'&&c!='.'&&c!='_'&&c!='~'&&c!='+'&&c!='/'&&c!='=')return 0;
+ }
+ return 0;
+}
+static int suffix14(const char *host,const char *domain){
+ size_t n=strlen(host),k=strlen(domain);
+ if(n<k||(n>k&&host[n-k-1]!='.'))return 0;
+ for(size_t i=0;i<k;i++)if((host[n-k+i]|32)!=domain[i])return 0;
+ return 1;
+}
+static void wipe14(char *p,unsigned n){
+ volatile char *v=p;
+ while(n--)*v++=0;
+}
+static int official14(void){
+ if(!custom14||W->component==WIFI_TEST_SOURCE||!W->fallback_github)return 0;
+ custom14=0;W->used_fallback=1;
+ return 1;
+}
+static void asset_url14(void){
+ static const char *const dirs[]={"atmosphere/","hekate/","nxboot/"};
+ static const char *const names[]={"/atmosphere.zip","/hekate.zip","/gui.zip"};
+ /* select12 checks the slot, the prefix is <=191 bytes, entire URL <256. */
+ strcpy(url,W->source_url);
+ strcat(url,dirs[package14]);
+ for(int shift=24;shift>=8;shift-=8){
+  if(shift!=24)strcat(url,".");
+  number(url+strlen(url),(W->version>>shift)&255u);
+ }
+ strcat(url,names[package14]);
+}
 #define ZIP_MAX WIFI_ZIP_SLOT
 static char origin[512];
 static int meta;
@@ -124,15 +192,38 @@ static int body_read(char*p,unsigned n){
 }
 static int select12(const unsigned char *p,unsigned i){
  REQUIRE(i<3);
+ package14=i;
  p+=16+296*i;
  W->version=cat32(p);W->total=cat32(p+4);
  REQUIRE(W->version&&W->total>=65536&&W->total<=ZIP_MAX&&p[295]==0);
  const char*base=i==0?"https://github.com/Atmosphere-NX/Atmosphere/releases/download/":
   i==1?"https://github.com/CTCaer/hekate/releases/download/":"https://github.com/easyworld/NXBoot-Releases/releases/download/";
  REQUIRE(!memcmp(p+40,base,strlen(base)));
+ for(const unsigned char *q=p+40;*q;q++)REQUIRE(*q>32&&*q<127&&*q!='#'&&*q!='\\');
  memcpy((void*)W->digest,p+8,32);
  strcpy(origin,(const char*)p+40);
  return 1;
+}
+/* A server may stream without Content-Length. Only one framing is
+ * accepted and the signed size is always a hard upper bound. */
+static int end_line14(void){
+ char b[2];
+ return body_read(b,2)&&b[0]=='\r'&&b[1]=='\n';
+}
+static int chunk14(unsigned max){
+ unsigned n=0;char c;
+ for(int i=0;i<=8;i++){
+  REQUIRE(body_read(&c,1));
+  if(c=='\r'){
+   REQUIRE(i&&body_read(&c,1)&&c=='\n');
+   return n;
+  }
+  int x=hexval(c>='A'&&c<='F'?c+32:c);
+  REQUIRE(x>=0);
+  n=n*16+x;
+  REQUIRE(n<=max);
+ }
+ return -1;
 }
 static int metadata(char*h){
  REQUIRE(W->http==200&&!field(h,"content-encoding"));
@@ -141,43 +232,46 @@ static int metadata(char*h){
  if(te){
   REQUIRE(!cl&&!strncmp(te,"chunked\r\n",9));
   for(;;){
-   unsigned len=0;char c;int digits=0;
-   for(;;){REQUIRE(body_read(&c,1));if(c=='\r')break;
-    int x=hexval(c>='A'&&c<='F'?c+32:c);REQUIRE(x>=0&&++digits<=6);len=len*16+x;}
-   REQUIRE(digits&&body_read(&c,1)&&c=='\n'&&len<sizeof json-n);
-   if(!len)break;
-   REQUIRE(body_read(json+n,len)&&body_read(&c,1)&&c=='\r'&&body_read(&c,1)&&c=='\n');n+=len;
+   int len=chunk14(sizeof json-1-n);
+   REQUIRE(len>=0);
+   if(!len){REQUIRE(end_line14());break;}
+   REQUIRE(body_read(json+n,len)&&end_line14());n+=len;
   }
  }else{
   REQUIRE(cl);while(*cl>='0'&&*cl<='9'){n=n*10+*cl++-'0';REQUIRE(n<sizeof json);}
-  REQUIRE(n&&body_read(json,n));
+  REQUIRE(n&&!strncmp(cl,"\r\n",2)&&body_read(json,n));
  }
 
  unsigned char*p=(unsigned char*)json;
  unsigned serial=valid10(p,n);
  REQUIRE(serial&&serial>=W->floor10);
- memcpy((void*)W->catalog,p,n);W->catlen=n;
- if(W->component==2){
-  W->total=W->count=n-968;
+ /* Authenticate the embedded rules independently, including on a test.
+  * Publish the new catalog to the BPMP only once all slots passed checks. */
+ unsigned db=n-968;
+ REQUIRE(db<=4096&&cat32(p+908)&&!crypto_ed25519_check(p+904+db-64,publisher9,p+904,db-64));
+ for(unsigned i=0;i<3;i++)REQUIRE(select12(p,i)==1);
+ if(W->component==2||W->component==WIFI_TEST_SOURCE){
+  W->total=W->count=db;
   W->version=cat32(p+908);
-  return 1;
+ }else if(W->component!=WIFI_BATCH){
+  REQUIRE(W->component<=3);
+  REQUIRE(select12(p,W->component==3?2:W->component)==1);
  }
- if(W->component==WIFI_BATCH)return 1;
- REQUIRE(W->component<=3);
- unsigned i=W->component==3?2:W->component;
- return select12(p,i);
+ memcpy((void*)W->catalog,p,n);W->catlen=n;
+ return 1;
 }
 static int response(char *hdr,unsigned from){
- if(field(hdr,"transfer-encoding")||field(hdr,"content-encoding"))return -1;
+ char *te=field(hdr,"transfer-encoding");
  char *cl=field(hdr,"content-length"),*cr=field(hdr,"content-range");
- if(!cl||from>=TOTAL)return -1;
+ if(field(hdr,"content-encoding")||from>=TOTAL)return -1;
+ if(te?(cl||strncmp(te,"chunked\r\n",9)):!cl)return -1;
  char full[16];number(full,TOTAL);strcat(full,"\r\n");
- if(!strncmp(hdr,"HTTP/1.1 200 ",13))return !cr&&!strncmp(cl,full,strlen(full))?0:-1;
+ if(!strncmp(hdr,"HTTP/1.1 200 ",13))return !cr&&(te||!strncmp(cl,full,strlen(full)))?0:-1;
  if(!from||strncmp(hdr,"HTTP/1.1 206 ",13)||!cr)return -1;
  char expected_range[64]="bytes ",len[16];
  number(expected_range+6,from);strcat(expected_range,"-");number(len,TOTAL-1);strcat(expected_range,len);strcat(expected_range,"/");strcat(expected_range,full);
  number(len,TOTAL-from);strcat(len,"\r\n");
- return !strncmp(cr,expected_range,strlen(expected_range))&&!strncmp(cl,len,strlen(len))?1:-1;
+ return !strncmp(cr,expected_range,strlen(expected_range))&&(te||!strncmp(cl,len,strlen(len)))?1:-1;
 }
 static void release_connection(void){
  mbedtls_ssl_free(&session);
@@ -185,14 +279,38 @@ static void release_connection(void){
  if(pending){pbuf_free(pending);pending=NULL;}
  offset=0;
 }
+/* Path + host come from url[8192]; fixed headers and token occupy <512 B. */
+static unsigned request14(char req[9000],const char *host,const char *path){
+ strcpy(req,"GET /");strcat(req,path);strcat(req," HTTP/1.1\r\nHost: ");strcat(req,host);
+ strcat(req,"\r\nUser-Agent: NXBoot\r\nAccept-Encoding: identity\r\nConnection: close\r\n");
+ if(custom14&&W->source_token[0]){
+  strcat(req,"Authorization: Bearer ");strcat(req,W->source_token);strcat(req,"\r\n");
+ }
+ unsigned from=W->count;
+ if(!meta && from && (W->site==2||custom14)){
+  char start[16];number(start,from);
+  strcat(req,"Range: bytes=");strcat(req,start);strcat(req,"-\r\n");
+ }
+ strcat(req,"\r\n");
+ return from;
+}
 static int fetch(void){
  activity=sys_now();W->http=0;
  mbedtls_ssl_init(&session);
  W->phase=1;
+ REQUIRE(!strncmp(url,"https://",8));
+ if(custom14)REQUIRE(!strncmp(url,W->source_url,strlen(W->source_url)));
  char *host=url+8,*path=strchr(host,'/');REQUIRE(path);*path++=0;
- if(meta)REQUIRE(!strcmp(host,meta==3?"raw.githubusercontent.com":meta==1?"api.github.com":"github.com"));
- else REQUIRE(!strcmp(host,"github.com")||!strcmp(host,"release-assets.githubusercontent.com"));
- W->site=!strcmp(host,"github.com")?1:2;
+ if(custom14){
+  W->site=3;
+  if(W->source_token[0])REQUIRE(!suffix14(host,"github.com")&&!suffix14(host,"githubusercontent.com"));
+ }else if(meta){
+  REQUIRE(!strcmp(host,"raw.githubusercontent.com"));
+  W->site=2;
+ }else{
+  REQUIRE(!strcmp(host,"github.com")||!strcmp(host,"release-assets.githubusercontent.com"));
+  W->site=!strcmp(host,"github.com")?1:2;
+ }
  W->tls_error=0;W->verify=0;
  resolved=connected=closed=offset=0;pending=NULL;
  err_t r=dns_gethostbyname(host,&dest,found,(void*)(uintptr_t)++generation);
@@ -212,16 +330,15 @@ static int fetch(void){
  REQUIRE(!ret&&!mbedtls_ssl_get_verify_result(&session));
  W->phase=4;
  static char req[9000];
- strcpy(req,"GET /");strcat(req,path);strcat(req," HTTP/1.1\r\nHost: ");strcat(req,host);
- strcat(req,"\r\nUser-Agent: nx-probe\r\nAccept-Encoding: identity\r\nConnection: close\r\n");
- unsigned from=W->count;
- if(!meta && from && W->site==2){
-  char start[16];number(start,from);
-  strcat(req,"Range: bytes=");strcat(req,start);strcat(req,"-\r\n");
+ unsigned from=request14(req,host,path);
+ int n=strlen(req),sent=0;
+ while(sent<n){
+  int k=mbedtls_ssl_write(&session,(unsigned char*)req+sent,n-sent);
+  if(k<=0)break;
+  sent+=k;
  }
- strcat(req,"\r\n");
- int n=strlen(req);
- for(int i=0;i<n;){int k=mbedtls_ssl_write(&session,(unsigned char*)req+i,n-i);REQUIRE(k>0);i+=k;}
+ wipe14(req,n);
+ REQUIRE(sent==n);
  static char hdr[32768];int h=0;
  while(h<4||memcmp(hdr+h-4,"\r\n\r\n",4)){
   REQUIRE((unsigned)h<sizeof hdr-1 && mbedtls_ssl_read(&session,(unsigned char*)hdr+h,1)==1);h++;
@@ -232,8 +349,11 @@ static int fetch(void){
  if(meta)return metadata(hdr);
  int redirect=!strncmp(hdr,"HTTP/1.1 302 ",13);
  if(redirect){
+  /* Never replay a custom request (especially a bearer token) on redirect. */
+  REQUIRE(!custom14);
   char *loc=field(hdr,"location");REQUIRE(loc);
   size_t len=strcspn(loc,"\r\n");REQUIRE(len<sizeof url && !strncmp(loc,"https://",8));
+  for(size_t i=0;i<len;i++)REQUIRE(loc[i]>32&&loc[i]<127&&loc[i]!='#'&&loc[i]!='\\');
   memcpy(url,loc,len);url[len]=0;
  }else{
   int partial=response(hdr,from);
@@ -244,10 +364,24 @@ static int fetch(void){
   unsigned last=sys_now(),prior=partial?from:0; W->speed=0;
   unsigned char *buf=WIFI_ZIP(W->active12),digest[32];
   unsigned count=partial?from:0;
+  int chunked=field(hdr,"transfer-encoding")!=NULL;
+  unsigned remaining=0;
   while(count<TOTAL){
    unsigned char chunk[4096];
-   int k=mbedtls_ssl_read(&session,chunk,sizeof chunk);
+   size_t limit=sizeof chunk;
+   if(chunked){
+    if(!remaining){
+     int n=chunk14(TOTAL-count);
+     REQUIRE(n>0);remaining=n;
+    }
+    if(remaining<limit)limit=remaining;
+   }
+   int k=mbedtls_ssl_read(&session,chunk,limit);
    REQUIRE(k>0&&count+(unsigned)k<=TOTAL);
+   if(chunked){
+    remaining-=k;
+    if(!remaining)REQUIRE(end_line14());
+   }
    // A full response must match the saved prefix before it can extend it.
    unsigned skip=count<from?from-count:0;
    if(skip>(unsigned)k)skip=k;
@@ -268,6 +402,7 @@ static int fetch(void){
     pump();REQUIRE(!failed);
    }
   }
+  if(chunked)REQUIRE(!remaining&&chunk14(0)==0&&end_line14());
   W->phase=6;
   REQUIRE(!mbedtls_sha256(buf,TOTAL,digest,0));
   if(memcmp(digest,(const void*)W->digest,32)){W->invalid=1;REQUIRE(0);}
@@ -371,7 +506,7 @@ end:
 
 static int transfer(void){
  W->speed=0;W->errline=0;failed=0;W->restart=0;
- strcpy(url,origin);
+ if(custom14)asset_url14();else strcpy(url,origin);
  for(int hop=0;hop<3;hop++){
   int k=fetch();
   release_connection();generation++;
@@ -391,7 +526,11 @@ static int download_one12(void){
 
  if(W->component!=WIFI_BATCH&&W->install&&(W->installed>W->version||(W->install==1&&W->installed==W->version))){W->release=5;W->errline=0;return -1;}
  REQUIRE(W->count<TOTAL);
- for(unsigned attempt=0;attempt<=4;attempt++){
+ /* Changing source is always allowed once, even with zero retries. A
+  * verified prefix identity permits Range across both sources. The complete
+  * archive is always checked against its signed digest before returning. */
+ int mixed=0;
+ for(unsigned attempt=0;;){
   W->retries=attempt;
   if(attempt){
    uint32_t begin=sys_now(),delay=1000u<<(attempt-1);
@@ -404,12 +543,19 @@ static int download_one12(void){
   W->wait_s=0;
   if(sys_now()>=deadline12)break;
   if(transfer())return 1;
-  if(W->invalid||W->count>=TOTAL){
-   W->committed=0;W->count=0;W->resumed=0;W->resets++;reset12();
-   if(attempt==4){W->invalid=1;break;}
-   W->invalid=0;
+  int corrupt=W->invalid||W->count>=TOTAL;
+  if(corrupt){
+   W->committed=W->count=W->resumed=0;W->resets++;reset12();
+   W->invalid=1;
   }
-
+  if(official14()){
+   mixed=W->count!=0;
+  }else if(mixed&&corrupt){
+   /* A custom prefix cannot poison an otherwise usable GitHub fallback. */
+   mixed=0;
+  }else if(attempt==retries14)break;
+  else attempt++;
+  W->invalid=0;
  }
  return -1;
 }
@@ -444,6 +590,14 @@ static int batch12(void){
 }
 static int run(net_t*lease){
  base=timer();activity=0;deadline12=600000u;
+ W->used_fallback=0;W->catlen=0;
+ custom14=W->source_url[0]!=0;
+ connect_ms14=15000u;
+ retries14=W->retry_count>4?4:W->retry_count;
+ if(custom14&&(!safe_prefix14(W->source_url)||!safe_token14(W->source_token))){
+  W->release=4;
+  REQUIRE(official14());
+ }
  memcpy(mac,W->mac,6);memcpy(&random_state,W->seed,4);random_state|=1;
  lwip_init();
  ip4_addr_t ip={lwip_htonl(lease->ip)},mask={lwip_htonl(lease->mask)},gw={lwip_htonl(lease->gw)},dns={lwip_htonl(lease->dns)};
@@ -452,7 +606,8 @@ static int run(net_t*lease){
  mbedtls_memory_buffer_alloc_init((unsigned char*)0xA0600000,0x200000);
  mbedtls_ctr_drbg_init(&rng);
  REQUIRE(!mbedtls_ctr_drbg_seed(&rng,seed_rng,NULL,NULL,0));
- ntp_sync();
+ if(!W->ntp_disabled)ntp_sync();else W->ntp_status=3;
+ if(W->connect_timeout>=3&&W->connect_timeout<=30)connect_ms14=W->connect_timeout*1000u;
  mbedtls_x509_crt_init(&ca);
  REQUIRE(mbedtls_x509_crt_parse(&ca,(unsigned char*)roots,sizeof roots)>=0);
  mbedtls_ssl_config_init(&conf);
@@ -463,19 +618,29 @@ static int run(net_t*lease){
  W->release=1;
 
  meta=3;int status=-1;
- for(unsigned k=0;k<3;k++){
- strcpy(url,"https://raw.githubusercontent.com/easyworld/NXBoot-Database/main/catalog.bin");
- failed=0;W->errline=0;
- status=fetch();release_connection();generation++;
- if(status==1||W->http||W->verify||sys_now()>540000)break;
+ for(unsigned k=0;k<=retries14&&sys_now()<deadline12;){
+  if(custom14){strcpy(url,W->source_url);strcat(url,"catalog.bin");}
+  else strcpy(url,"https://raw.githubusercontent.com/easyworld/NXBoot-Database/main/catalog.bin");
+  failed=0;W->errline=0;
+  status=fetch();release_connection();generation++;
+  if(status==1)break;
+  if(official14())continue;
+  if(W->http||W->verify)break;
+  k++;
  }
  if(status!=1){W->release=4;return -1;}
  W->release=2;meta=0;
- if(W->component==2)return 1;
+ if(W->component==2||W->component==WIFI_TEST_SOURCE)return 1;
+ deadline12=sys_now()+600000u;
  if(W->component==WIFI_BATCH)return batch12();
  return download_one12();
 }
-int download(net_t*lease){int ok=run(lease)==1;W->elapsed=sys_now();return ok;}
+int download(net_t*lease){
+ int ok=run(lease)==1;
+ wipe14(W->source_token,sizeof W->source_token);
+ W->elapsed=sys_now();
+ return ok;
+}
 // Mbed TLS replaces these defaults with its bounded allocator before first use.
 void *calloc(size_t n,size_t size){(void)n;(void)size;return NULL;}
 void free(void*p){(void)p;}
