@@ -19,7 +19,7 @@ unsigned component9;
 extern int self_recover(int);
 extern unsigned latest10(unsigned);
 extern void load10(void);
-#define SELFVER 0x00100000u
+#define SELFVER 0x00100100u
 static unsigned on_sd12=SELFVER;
 void self_version12(unsigned v){on_sd12=v;}
 extern void db_load9(void);
@@ -671,7 +671,7 @@ static lv_res_t emu11(lv_obj_t*b){
  return select9(b);
 }
 void gui_launcher(void){
- lv_obj_t*w=page8("NX Boot    /    0.16.0",1);
+ lv_obj_t*w=page8("NX Boot    /    0.16.1",1);
  gui_set_back(advanced11);
  expert11=0;component9=0;read_versions();
  heading8(w,"选择要进入的系统","");

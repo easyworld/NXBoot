@@ -172,6 +172,11 @@ $(DEFAULT_DIR):
 	@mkdir -p $@
 
 # Normal payload compile rules.
+$(DEFAULT_DIR)/boot_text.h: tools/boot_text.py gui/zh11.c | $(DEFAULT_DIR)
+	@python3 $< gui/zh11.c $@
+$(DEFAULT_DIR)/ui_menu.o: CFLAGS_BASE += -I$(DEFAULT_DIR)
+$(DEFAULT_DIR)/ui_menu.o: $(DEFAULT_DIR)/boot_text.h
+
 $(DEFAULT_DIR)/%.o: %.c $(DEF_STAMP_D) | $(DEFAULT_DIR)
 	$(CC) $(CFLAGS_BASE) $(DEFAULT_DEFINES) -c -o $@ $<
 $(DEFAULT_DIR)/%.o: %.S $(DEF_STAMP_D) | $(DEFAULT_DIR)

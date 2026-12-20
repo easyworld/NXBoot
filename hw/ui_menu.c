@@ -248,67 +248,199 @@ void ui_launcher(ui_selection_t *selection)
     }
 }
 
-/* Hand over to the GUI stage when the SD card carries one.
- *
- * The GUI (gui/, built by `make gui`) is far too large for an RCM payload,
- * so it lives on the SD card and runs from DRAM, the way hekate hands over
- * to Nyx. Its header (gui/start.S) carries a magic, its size and its load
- * address; anything that does not match is ignored and the text launcher
- * runs as before, as it does with no SD card at all. Holding VOL- while
- * the payload starts skips the GUI on purpose. Does not return when the
- * GUI starts. */
+#ifndef HWTEST_GUI
+/* This screen must work with no SD card and no GUI fonts on disk. */
+#include "boot_text.h"
+#include "boot_logo.h"
+
+/* The first three tags are solid runs (black, white, mint). Tag 3 carries
+ * a single edge pixel with a palette bit and five bits of coverage. */
+static void _boot_logo(void)
+{
+    const u32 mint = 0xFF29E8C9u;
+    u32 pos = 0;
+    for (unsigned i = 0; i < sizeof(logo_pixels); i++) {
+        unsigned code = logo_pixels[i], tag = code >> 6;
+        unsigned n = (code & 63) + 1;
+        if (!tag) {
+            pos += n;
+            continue;
+        }
+        u32 color = tag == 1 ? 0xFFFFFFFFu : mint;
+        if (tag == 3) {
+            unsigned alpha = code & 31;
+            u32 ink = (code & 32) ? mint : 0xFFFFFFFFu;
+            color = 0xFF000000u;
+            for (unsigned shift = 0; shift < 24; shift += 8)
+                color |= ((((ink >> shift) & 255) * alpha + 15) / 31) << shift;
+            n = 1;
+        }
+        for (; n; n--, pos++)
+            _ui_pixel((1280 - LOGO_WIDTH) / 2 + pos % LOGO_WIDTH,
+                      (720 - LOGO_HEIGHT) / 2 + pos / LOGO_WIDTH, color);
+    }
+    display_backlight_brightness(100, 0);
+}
+
+enum boot_error {
+    BOOT_NO_CARD, BOOT_MOUNT, BOOT_MISSING, BOOT_READ, BOOT_INVALID, BOOT_RETURNED
+};
+
+static void _boot_label(int x, int y, const u8 *text)
+{
+    static const u32 shade[] = {COL_BG, 0xFF646668u, 0xFFABAFB4u, 0xFFF2F6FAu};
+    for (; *text; ++text, x += 26) {
+        const u8 *glyph = boot_glyphs[*text - 1];
+        for (int i = 0; i < 26 * 32; i++) {
+            unsigned alpha = (glyph[i / 4] >> (6 - 2 * (i % 4))) & 3;
+            if (alpha)
+                _ui_pixel(x + i % 26, y + i / 26, shade[alpha]);
+        }
+    }
+}
+
+static void _boot_error(enum boot_error error)
+{
+    static const u8 *const messages[] = {
+        text_no_card, text_mount_failed, text_missing,
+        text_read_failed, text_invalid, text_returned
+    };
+    gfx_clear_grey(0x1B);
+    gfx_con.fntsz = 16;
+    gfx_con_setcol(COL_DEFAULT, 0, COL_BG);
+    gfx_con_setpos(256, 158);
+    gfx_printf("NX Boot");
+    gfx_con_setcol(COL_ERR, 0, COL_BG);
+    gfx_con_setpos(976, 158);
+    gfx_printf("E0%d", error + 1);
+    _fill_rect(256, 204, 768, 2, 0xFF42484Eu);
+    _fill_rect(256, 252, 5, 32, COL_ERR);
+    _boot_label(284, 252, messages[error]);
+    if (error == BOOT_NO_CARD || error == BOOT_MOUNT) {
+        _boot_label(284, 324, text_card_help);
+    } else {
+        _boot_label(284, 324, text_file_help);
+        gfx_con_setcol(COL_INFO, 0, COL_BG);
+        gfx_con_setpos(284, 386);
+        gfx_printf("SD:/nxboot/gui.bin");
+    }
+    _fill_rect(256, 466, 768, 2, 0xFF42484Eu);
+    gfx_con_setcol(0xFF35E6CFu, 0, COL_BG);
+    gfx_con_setpos(256, 524);
+    gfx_printf("POWER");
+    _boot_label(356, 516, text_retry);
+    gfx_con_setpos(824, 524);
+    gfx_printf("VOL-");
+    _boot_label(920, 516, text_diagnostics);
+}
+
 #define GUI_MAGIC 0x55475748u   /* "HWGU" */
+#define GUI_NX14  0x3431584eu   /* SD path handoff supported */
+
+static enum boot_error _try_gui(const char *path, bool nxboot)
+{
+    FILINFO fi;
+    FRESULT status = f_stat(path, &fi);
+    if (status == FR_NO_FILE || status == FR_NO_PATH)
+        return BOOT_MISSING;
+    if (status != FR_OK)
+        return BOOT_READ;
+    if ((fi.fattrib & AM_DIR) || fi.fsize < 16 || fi.fsize > 0x700000)
+        return BOOT_INVALID;
+
+    FIL file;
+    if (f_open(&file, path, FA_READ) != FR_OK)
+        return BOOT_READ;
+    u32 size = fi.fsize;
+    u32 *img = malloc(size);
+    UINT got = 0;
+    bool read_ok = img && f_read(&file, img, size, &got) == FR_OK && got == size;
+    f_close(&file);
+    if (!read_ok) {
+        if (img)
+            free(img);
+        return BOOT_READ;
+    }
+    if (img[1] != GUI_MAGIC || img[3] != NYX_LOAD_ADDR || img[2] != NYX_LOAD_ADDR + size) {
+        free(img);
+        return BOOT_INVALID;
+    }
+
+    u32 args = nxboot && size >= 20 && img[4] == GUI_NX14 ? GUI_NX14 : GUI_ARGS_MAGIC;
+    u32 panel = display_get_verbose_panel_id();
+    u32 dst = img[3];
+    sd_end();
+    memcpy((void *)dst, img, size);
+    /* Leave the logo visible until the GUI presents its first frame. */
+    bpmp_mmu_disable();
+    ((void (*)(u32, u32))dst)(args, panel);
+    return BOOT_RETURNED;
+}
+
+static enum boot_error _load_gui(bool force_rescue)
+{
+    PINMUX_AUX(PINMUX_AUX_GPIO_PZ1) = PINMUX_INPUT_ENABLE | PINMUX_PULL_UP | 2;
+    gpio_direction_input(GPIO_PORT_Z, GPIO_PIN_1);
+    usleep(100);
+    if (!sdmmc_get_sd_inserted())
+        return BOOT_NO_CARD;
+    if (sd_mount()) {
+        sd_end();
+        return BOOT_MOUNT;
+    }
+
+    static const char *const images[][2] = {
+        {"nxboot/gui.bin", "nxboot/rescue.bin"},
+        {"nxwifi/gui.bin", "nxwifi/rescue.bin"}
+    };
+    static const char *const journals[] = {"nxboot/pendingX.dat", "nxwifi/pendingX.dat"};
+    enum boot_error primary = BOOT_MISSING;
+    for (unsigned dir = 0; dir < 2; dir++) {
+        FILINFO pending;
+        bool rescue = force_rescue || f_stat(journals[dir], &pending) == FR_OK;
+        for (unsigned attempt = 0; attempt < 2; attempt++) {
+            unsigned slot = attempt ^ rescue;
+            enum boot_error error = _try_gui(images[dir][slot], dir == 0);
+            if (error == BOOT_RETURNED)
+                return error;
+            /* Missing optional backups must not obscure a corrupt main file. */
+            if (!dir && !slot)
+                primary = error;
+        }
+    }
+    sd_end();
+    return primary;
+}
 
 void ui_boot_gui(void)
 {
-    u32 size = 0;
-    if (btn_read() & BTN_VOL_DOWN) {
-        /* Let go first, or the launcher takes the held key as a step up
-         * and opens on "Power off". */
+    u8 keys = btn_read();
+    if (keys & BTN_VOL_DOWN) {
         while (btn_read() & BTN_VOL_DOWN)
             msleep(20);
         return;
     }
-    /* Card detect first, set up as bdk's SDMMC1 bring-up does: with no card,
-     * sd_mount() would print its errors over the splash before the launcher
-     * replaces it. */
-    PINMUX_AUX(PINMUX_AUX_GPIO_PZ1) = PINMUX_INPUT_ENABLE | PINMUX_PULL_UP | 2;
-    gpio_direction_input(GPIO_PORT_Z, GPIO_PIN_1);
-    usleep(100);
-    if (!sdmmc_get_sd_inserted() || sd_mount())
-        return;
-    FILINFO pending;
-    int force=(btn_read()&BTN_VOL_UP)!=0;
-    const char *const images[]={"nxboot/gui.bin","nxboot/rescue.bin","nxwifi/gui.bin","nxwifi/rescue.bin"};
-    const char *const journals[]={"nxboot/pendingX.dat","nxwifi/pendingX.dat"};
-    u32 *img=NULL, args=GUI_ARGS_MAGIC;
-    for(int attempt=0;attempt<4;attempt++){
-        int rescue=force||f_stat(journals[attempt>>1],&pending)==FR_OK;
-        const char *path=images[attempt^rescue];
-        FILINFO fi;
-        if(f_stat(path,&fi)!=FR_OK||(fi.fattrib&AM_DIR)||fi.fsize<16||fi.fsize>0x700000)continue;
-        img=sd_file_read(path,&size);
-        if(img&&size==fi.fsize&&img[1]==GUI_MAGIC&&img[3]==NYX_LOAD_ADDR&&img[2]==NYX_LOAD_ADDR+size){
-            if(attempt<2&&size>=20&&img[4]==0x3431584eu)args=img[4];
-            break;
-        }
-        if(img)free(img);
-        img=NULL;
+    for (;;) {
+        _boot_logo();
+        enum boot_error error = _load_gui((keys & BTN_VOL_UP) != 0);
+        _boot_error(error);
+        /* Require a fresh press so a held boot key never dismisses an error. */
+        do {
+            msleep(20);
+        } while (btn_read() & (BTN_POWER | BTN_VOL_DOWN));
+        do {
+            msleep(20);
+            keys = btn_read();
+        } while (!(keys & (BTN_POWER | BTN_VOL_DOWN)));
+        while (btn_read() & (BTN_POWER | BTN_VOL_DOWN))
+            msleep(20);
+        if (keys & BTN_VOL_DOWN)
+            return;
+        display_backlight_brightness(0, 0);
+        gfx_clear_grey(0);
     }
-    sd_end();
-    if (!img)
-        return;
-    u32 dst = img[3];
-    if (size < 16 || img[1] != GUI_MAGIC || dst != NYX_LOAD_ADDR ||
-        img[2] - dst > size) {
-        free(img);
-        return;
-    }
-    u32 panel = display_get_verbose_panel_id();
-    memcpy((void *)dst, img, size);
-    bpmp_mmu_disable();
-    ((void (*)(u32, u32))dst)(args, panel);
 }
+#endif
 
 /* A payload read off the SD card, from the first of the paths that holds
  * one. NULL when it cannot be, with *err saying why: 1 no SD card, 2 no

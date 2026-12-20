@@ -284,26 +284,13 @@ void ipl_main(void)
     gfx_con_init();
     _boot_trace("[boot] gfx ok\n");
 
-    /* Render the "initialising" splash IMMEDIATELY (before backlight
-     * ramp + before any other init) so when the panel becomes visible
-     * the user sees content rather than a few seconds of dark screen.
-     * The pager loop's first render_page() will overwrite this. */
-    gfx_clear_grey(0x1B);
-    gfx_con_setpos(0, 0);
-    gfx_con_setcol(COL_HEADER, 1, COL_BG);
-    gfx_printf("NX Boot - loading SD:/nxboot/gui.bin\n\n");
-    gfx_con_setcol(COL_DEFAULT, 1, COL_BG);
-
-    /* Backlight on (1 s ramp). Drawing happens in parallel with the
-     * ramp - by the time the panel is bright enough to read, the
-     * splash text below will already be on screen. */
+    /* Clear the framebuffer before the loader draws its logo. */
+    gfx_clear_grey(0);
     display_backlight_pwm_init();
-    display_backlight_brightness(100, 1000);
-    _boot_trace("[boot] backlight ok\n");
-
-    /* The GUI stage, when the SD card has one; returns only when it does
-     * not (or VOL- is held), and the text launcher below takes over. */
+    _boot_trace("[boot] loading GUI\n");
     ui_boot_gui();
+    /* Only an explicit VOL- selection reaches the text launcher. */
+    display_backlight_brightness(100, 0);
     _console_from_config();
 
     /* Launcher. Keep it minimal: display plus VOL+/VOL-/POWER only.
