@@ -1,4 +1,6 @@
-# NX Boot
+<h1 align="center">
+  <img src="docs/images/nxboot.png" alt="NX Boot" width="420">
+</h1>
 
 适用于第一代 Nintendo Switch 的中文启动器。开机时选择要进入的系统，联网后可一次检查并更新 SD 卡上的 Atmosphère、Hekate、NX Boot 界面和兼容性数据库。
 
@@ -16,6 +18,8 @@
 2. 将压缩包解压到 SD 卡根目录，合并同名文件夹。保留自己的启动配置、网络设置和虚拟系统。
 3. 使用现有的 payload 加载方式运行 `bootloader/payloads/NXBoot.bin`。
 4. 在首页轻触目标系统，核对启动确认页中的系统和路径。也可以用音量键切换、电源键确认。
+
+启动标志和中文错误提示内置在 `NXBoot.bin` 中。通过「一键更新」升级 NX Boot 时，只会更新它的界面程序。要启用新版启动画面，请替换 SD 卡、电脑或注入器上实际使用的 payload。遇到启动错误时，可查看[错误码和处理方法](docs/usage.md#启动画面)。
 
 > 项目处于测试阶段。更新会写入 SD 卡，请保持供电。离线启动不需要连接 Wi-Fi。发布包不含主机密钥或无线固件。
 
