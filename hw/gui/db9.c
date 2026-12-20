@@ -60,18 +60,23 @@ unsigned ceiling9(unsigned lo){
  }
  return 0;
 }
-// 1 fully covered range, 0 unknown/partial, -1 outside
-int support9(unsigned kind,unsigned v,unsigned lo,unsigned cap){
- unsigned hi=ceiling9(lo);if(!hi||!v)return 0;
+// Use both endpoints from this target. Adjacent builds can share a minimum.
+// 1 fully covered, 0 unknown or partial, -1 disjoint.
+int support15(unsigned kind,unsigned v,unsigned lo,unsigned hi,unsigned cap){
+ if(!lo||hi<lo||!v||kind>1)return 0;
  for(unsigned i=0;i<get9(active9+12);i++){
   const unsigned char*p=active9+16+16*(get9(active9+8)+i);
   if(get9(p)!=kind||get9(p+4)!=v)continue;
   unsigned low=get9(p+8),high=get9(p+12);
   if(cap&&cap<high)high=cap;
-  if(hi<low||lo>high)return -1;
+  if(high<low||hi<low||lo>high)return -1;
   return lo>=low&&hi<=high;
  }
  return 0;
+}
+/* Legacy offline DB diagnostics. Launcher operations always use support15. */
+int support9(unsigned kind,unsigned v,unsigned lo,unsigned cap){
+ return support15(kind,v,lo,ceiling9(lo),cap);
 }
 static const char *cats10[]={"nxboot/indexA.bin","nxboot/indexB.bin","nxwifi/indexA.bin","nxwifi/indexB.bin"};
 static unsigned char buf10[5120];

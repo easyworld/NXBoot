@@ -191,6 +191,7 @@ static void rx_dhcp(net_t *n, const net_u8 *bp, net_u32 len)
         o += 2u + l;
     }
 
+    if (n->state != NET_DHCP || !get32be(bp + 16)) return;
     if (kind == DHCP_OFFER && n->dhcp_phase == 0) {
         n->ip = get32be(bp + 16);      /* yiaddr */
         n->server_id = sid;
@@ -201,7 +202,9 @@ static void rx_dhcp(net_t *n, const net_u8 *bp, net_u32 len)
         n->tries = 0;
         n->t_next = 0;                 /* the request goes out at once */
     } else if (kind == DHCP_ACK && n->dhcp_phase == 1) {
+        if (get32be(bp + 16) != n->ip || (sid && n->server_id && sid != n->server_id)) return;
         n->ip = get32be(bp + 16);
+        if (gw && gw != n->gw) n->gw_known = false;
         if (mask) n->mask = mask;
         if (gw) n->gw = gw;
         if (dns) n->dns = dns;

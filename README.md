@@ -6,7 +6,17 @@ For Switch 1 hardware testing only. Back up your SD card and keep a separate kno
 
 Older releases use `WiFiDownloader.bin`. An online GUI update keeps that working entry and any existing boot shortcuts. To switch to the new filename, use the SD ZIP and select `NXBoot.bin` in your injector or boot configuration. Keep the old entry until you have verified the new one.
 
-### SD layout and download source in 0.14.0
+### 0.15.0 HOS detection and Wi-Fi
+
+The physical and stock entries share one sysMMC reading. Each partition or file emuMMC has a separate result and is rechecked before launch. The stock build uses BOOT0 estimates, including single-version rows. A range must be fully covered by both component rules. Unknown targets stay unavailable without blocking supported ones.
+
+The optional linked `trusted_hos15` provider is reserved for directly accessible, current and target-verified version metadata. No such provider is present in this RCM build. A simulated provider is used only for regression tests. There is no user-supplied SD version override.
+
+Select 记住并连接 to save after authentication and a confirmed DHCP lease, even if the subsequent download fails. Entering an online feature tries the saved profile and retries one failed association or lease. The offline home screen leaves the radio off. A damaged profile or one belonging to another board is protected from automatic replacement. Use 忘记网络 only when ready to remove the old record.
+
+From the unpacked source root, run `python3 tests/hostest15.py` and `python3 tests/reconnect15test.py` on a POSIX host with GCC and UBSan. The DHCP state machine also has its own test in `hw/host_tools/test_net.c`.
+
+### SD layout and download source since 0.14.0
 
 A complete installation uses `nxboot/gui.bin`, `nxboot/compat.db`, `nxboot/wlan_fw.bin` and `nxboot/wlan_nvram.txt`. An existing valid pair of wireless files in `hwtest/` can be copied together automatically on first wireless use if both new paths are empty. The old pair stays on the card. Conflicting or partial pairs are never combined. Known settings, download checkpoints and time caches from `nxwifi/` migrate where possible. Keep the old directory until the new loader and recovery entry have been tested.
 

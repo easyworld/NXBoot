@@ -19,12 +19,12 @@ unsigned component9;
 extern int self_recover(int);
 extern unsigned latest10(unsigned);
 extern void load10(void);
-#define SELFVER 0x000e0000u
+#define SELFVER 0x000f0000u
 static unsigned on_sd12=SELFVER;
 void self_version12(unsigned v){on_sd12=v;}
 extern void db_load9(void);
 extern unsigned range9(const unsigned char*,unsigned*),revision9(void);
-extern int support9(unsigned,unsigned,unsigned,unsigned),hk_recover(int);
+extern int support15(unsigned,unsigned,unsigned,unsigned,unsigned),hk_recover(int);
 void component_page9(void);
 static const char *names[]={"Hekate","真实系统的自制模式","虚拟系统","原版系统","其他启动工具"};
 static const char *hk[]={"bootloader/update.bin","bootloader/payloads/hekate.bin","hekate.bin"};
@@ -37,7 +37,7 @@ static int read_at(const char*path,u32 off,void*b,u32 len){
  FIL f;UINT n=0;
  if(f_open(&f,path,FA_READ)!=FR_OK)return 0;
  int ok=f_lseek(&f,off)==FR_OK&&f_read(&f,b,len,&n)==FR_OK&&n==len;
- f_close(&f);return ok;
+ return f_close(&f)==FR_OK&&ok;
 }
 static int package(void){
  u8 b[32];FILINFO info;
@@ -49,26 +49,54 @@ static int package(void){
  limit=get32le(b+20);ams=get32le(b+24);return ams&&limit;
 }
 static u8 sector[512] __attribute__((aligned(64)));
-static unsigned identify(char*out){
- unsigned hi=0,lo=range9(sector+16,&hi);
- if(!lo)lo=range9(sector+0x180,&hi);
- if(!lo)strcpy(out,"Unknown build");
- else if(lo==hi)s_printf(out,"%d.%d.%d",lo>>24,(lo>>16)&255,(lo>>8)&255);
- else s_printf(out,"%d.%d.%d - %d.%d.%d",lo>>24,(lo>>16)&255,(lo>>8)&255,hi>>24,(hi>>16)&255,(hi>>8)&255);
- return lo;
-}
-static unsigned sysver(char*out){
- strcpy(out,"Unavailable");
- if(!g_emmc_ok||sdmmc_storage_set_mmc_partition(&emmc_storage,1))return 0;
- int e=sdmmc_storage_read(&emmc_storage,0x800,1,sector);
- if(sdmmc_storage_set_mmc_partition(&emmc_storage,0)||e)return 0;
- return identify(out);
-}
+enum { HOS_UNKNOWN, HOS_ESTIMATE, HOS_EXACT };
+enum { MEDIA_BAD, MEDIA_SYS, MEDIA_RAW, MEDIA_FILE };
+typedef struct {unsigned lo,hi,accuracy;char build[9];} Hos15;
 #define MAXEMU 24
-typedef struct {char path[56],range[44],label[48],id[8];unsigned base,lo,index,exact;} Target;
+typedef struct {
+ char path[56],label[48],id[8];
+ unsigned base,media,index,path_match;
+ Hos15 hos;
+} Target;
 static Target targets[MAXEMU];
-static unsigned nt,choice,real9,hkver;
-static char realtext[64];
+static unsigned nt,choice,hkver;
+static Hos15 real15;
+
+/* A linked platform provider must verify the provenance, current image and
+ * ownership of a directly readable version before returning 1. No SD sidecar
+ * or global host version qualifies. The stock RCM build has no such provider. */
+extern int trusted_hos15(unsigned media,const char*path,unsigned base,unsigned*version)
+ __attribute__((weak));
+static int direct15(Hos15*out,unsigned media,const char*path,unsigned base){
+ unsigned v=0;
+ if(!trusted_hos15||trusted_hos15(media,path,base,&v)!=1||
+    !(v>>24)||(v>>24)==255||(v&255))return 0;
+ out->lo=out->hi=v;out->accuracy=HOS_EXACT;return 1;
+}
+static int estimate15(Hos15*out){
+ const u8 *d=sector+16;
+ unsigned hi=0,lo=range9(d,&hi);
+ if(!lo){d=sector+0x180;lo=range9(d,&hi);}
+ if(!lo||hi<lo){
+  /* Unknown build as opposed to a missing/unreadable target. */
+  out->build[0]='?';return 0;
+ }
+ memcpy(out->build,d,8);out->build[8]=0;
+ out->lo=lo;out->hi=hi;out->accuracy=HOS_ESTIMATE;return 1;
+}
+static int sysver(Hos15*out){
+ memset(out,0,sizeof *out);
+ if(!g_emmc_ok)return 0;
+ if(direct15(out,MEDIA_SYS,"sysMMC",0))return 1;
+ if(sdmmc_storage_set_mmc_partition(&emmc_storage,1))return 0;
+ int err=sdmmc_storage_read(&emmc_storage,0x800,1,sector);
+ if(sdmmc_storage_set_mmc_partition(&emmc_storage,0)||err)return 0;
+ return estimate15(out);
+}
+static int same15(const Hos15*a,const Hos15*b){
+ return a->lo&&a->lo==b->lo&&a->hi==b->hi&&a->accuracy==b->accuracy&&!memcmp(a->build,b->build,9);
+}
+
 static unsigned hk_header(const u8*p){
  if(memcmp(p,"ICTC",4))return 0;
  unsigned v=0;for(int i=4;i<7;i++){if(p[i]<'0'||p[i]>'9')return 0;v=(v<<8)|(p[i]-'0');}
@@ -83,26 +111,32 @@ static unsigned hk_scan(void){
 }
 static int target_read(Target*t){
  char p[100];FILINFO fi;u8 raw[4];
- t->lo=t->base=0;strcpy(t->range,"Unknown");
+ memset(&t->hos,0,sizeof t->hos);t->base=0;t->media=MEDIA_BAD;
  s_printf(p,"%s/raw_based",t->path);
  FRESULT r=f_stat(p,&fi);
  if(r==FR_OK){
-  if(fi.fsize!=4||!read_at(p,0,raw,4))return 0;
+  t->media=MEDIA_RAW;
+  if((fi.fattrib&AM_DIR)||fi.fsize!=4||!read_at(p,0,raw,4))return 0;
   unsigned base=get32le(raw);
   if(!base||sd_storage.sec_cnt<=0x800||base>=sd_storage.sec_cnt-0x800)return 0;
-  s_printf(p,"%s/file_based",t->path);if(f_stat(p,&fi)!=FR_NO_FILE)return 0;
+  s_printf(p,"%s/file_based",t->path);
+  if(f_stat(p,&fi)!=FR_NO_FILE){t->media=MEDIA_BAD;return 0;}
   t->base=base;
+  if(direct15(&t->hos,t->media,t->path,t->base))return 1;
   if(sdmmc_storage_read(&sd_storage,base+0x800,1,sector))return 0;
  }else if(r==FR_NO_FILE){
   s_printf(p,"%s/file_based",t->path);
   if(f_stat(p,&fi)!=FR_OK||(fi.fattrib&AM_DIR))return 0;
+  t->media=MEDIA_FILE;
   s_printf(p,"%s/eMMC/00",t->path);
   if(f_stat(p,&fi)!=FR_OK||(fi.fattrib&AM_DIR)||fi.fsize<512)return 0;
+  if(direct15(&t->hos,t->media,t->path,0))return 1;
   s_printf(p,"%s/eMMC/BOOT0",t->path);
   if(!read_at(p,0x100000,sector,512))return 0;
  }else return 0;
- t->lo=identify(t->range);return t->lo!=0;
+ return estimate15(&t->hos);
 }
+
 static int safe9(const char*s){
  if(!*s)return 0;
  for(;*s;s++)if(!((*s>='0'&&*s<='9')||(*s>='A'&&*s<='Z')||(*s>='a'&&*s<='z')||*s=='_'||*s=='-'))return 0;
@@ -123,7 +157,9 @@ static void enumerate9(void){
  }
  f_closedir(&d);
  for(unsigned i=0;i<nt;i++)for(unsigned k=i+1;k<nt;k++){
-  if(targets[i].base&&targets[i].base==targets[k].base)targets[i].lo=targets[k].lo=0;
+  if(targets[i].base&&targets[i].base==targets[k].base){
+   memset(&targets[i].hos,0,sizeof(Hos15));memset(&targets[k].hos,0,sizeof(Hos15));
+  }
   if(strcmp(targets[i].path,targets[k].path)>0){Target tmp=targets[k];targets[k]=targets[i];targets[i]=tmp;}
  }
 }
@@ -169,8 +205,8 @@ static void entries(void){
     for(unsigned j=0;j<nt;j++){
      Target*t=&targets[j];
      if(path&&strcasecmp(path,t->path))continue;
-     if(t->index&&(!path||t->exact))continue;
-     t->index=i;t->exact=path!=NULL;strcpy(t->label,sec->name);strcpy(t->id,id?id:"");
+     if(t->index&&(!path||t->path_match))continue;
+     t->index=i;t->path_match=path!=NULL;strcpy(t->label,sec->name);strcpy(t->id,id?id:"");
     }
    }
   }
@@ -179,47 +215,52 @@ static void entries(void){
  ini_free(&list);
 }
 static int encode9(u8*cfg,Target*t){
- if(!t->lo||!t->index||t->index>255)return 0;
+ if(!t->hos.lo||!t->index||t->index>255)return 0;
  memset(cfg,0,0x84);
  cfg[0]=BOOT_CFG_AUTOBOOT_EN;
  if(t->id[0]){cfg[0]|=BOOT_CFG_FROM_ID;strcpy((char*)cfg+4,t->id);}
  else cfg[1]=t->index;
- if(!t->exact){cfg[0]|=BOOT_CFG_TO_EMUMMC;strcpy((char*)cfg+12,t->path);}
+ if(!t->path_match){cfg[0]|=BOOT_CFG_TO_EMUMMC;strcpy((char*)cfg+12,t->path);}
  return 1;
 }
 static int recheck9(u8*cfg){
  Target before=targets[choice],now=before;
- if(!target_read(&now)||now.base!=before.base||now.lo!=before.lo)return 0;
- for(unsigned i=0;i<nt;i++){targets[i].index=targets[i].exact=0;targets[i].id[0]=0;}
+ if(!target_read(&now)||now.base!=before.base||now.media!=before.media||!same15(&now.hos,&before.hos))return 0;
+ for(unsigned i=0;i<nt;i++){targets[i].index=targets[i].path_match=0;targets[i].id[0]=0;}
  entries();
  Target*t=&targets[choice];
- return t->index==before.index&&t->exact==before.exact&&!strcmp(t->id,before.id)&&
+ return t->index==before.index&&t->path_match==before.path_match&&!strcmp(t->id,before.id)&&
   !strcmp(t->label,before.label)&&encode9(cfg,t);
 }
 static int same_real11(unsigned which){
  unsigned old=slot[which];char original[48];strcpy(original,picked[which]);
- if(!old||sd_mount())return 0;
+ Hos15 current;
+ if(!old||sd_mount()||!sysver(&current)||!same15(&current,&real15))return 0;
  slot[which]=0;entries();
  return slot[which]==old&&!strcmp(original,picked[which]);
 }
 static const char*stat9(int s){return s>0?"OK":s<0?"No":"?";}
-static int am9(unsigned v){return limit?support9(0,ams&0xffffff00,v,limit):0;}
-static int he9(unsigned v){return support9(1,hkver,v,0);}
-static void both9(char*s,unsigned v){s_printf(s,"AMS %s    Hekate %s",stat9(am9(v)),stat9(he9(v)));}
-static int any9(unsigned c,unsigned v,unsigned cap){
- if(support9(c,v,real9,cap)==1)return 1;
- for(unsigned j=0;j<nt;j++)if(support9(c,v,targets[j].lo,cap)==1)return 1;
- return 0;
+static int supports15(unsigned kind,unsigned v,const Hos15*h,unsigned cap){
+ if(!h->accuracy||!h->lo||h->hi<h->lo)return 0;
+ return support15(kind,v,h->lo,h->hi,cap);
 }
+static int am9(const Hos15*h){return limit?supports15(0,ams&0xffffff00,h,limit):0;}
+static int he9(const Hos15*h){return supports15(1,hkver,h,0);}
+static void both9(char*s,const Hos15*h){s_printf(s,"AMS %s    Hekate %s",stat9(am9(h)),stat9(he9(h)));}
 int install_ok9(unsigned c,unsigned v,unsigned cap){
- if(!any9(c,v,cap))return 0;
- if(component9!=4)return 1;
- /* Automatic updates must not break support for an existing target. */
+ int any=0;
  for(unsigned j=0;j<=nt;j++){
-  unsigned lo=j==nt?real9:targets[j].lo;
-  if((c?he9(lo):am9(lo))==1&&support9(c,v,lo,cap)!=1)return 0;
+  const Hos15*h=j==nt?&real15:&targets[j].hos;
+  if(supports15(c,v,h,cap)==1)any=1;
+  else if(component9==4&&(c?he9(h):am9(h))==1)return 0;
  }
- return 1;
+ return any;
+}
+static void hos_line15(char*line,const Hos15*h){
+ if(!h->accuracy||!h->lo||h->hi<h->lo){strcpy(line,"HOS 未知");return;}
+ unsigned lo=h->lo,hi=h->hi;
+ if(lo==hi)s_printf(line,"HOS %d.%d.%d   %s",lo>>24,lo>>16&255,lo>>8&255,h->accuracy==HOS_EXACT?"精确":"估算");
+ else s_printf(line,"HOS %d.%d.%d - %d.%d.%d   估算",lo>>24,lo>>16&255,lo>>8&255,hi>>24,hi>>16&255,hi>>8&255);
 }
 
 static void scan_extra(void){
@@ -314,12 +355,12 @@ static const Reason13* reason13(unsigned which,const Target*t){
  if(!config13)return &ini13;
  if(config13!=2)return &config13bad;
  if(t?!t->index:!slot[which])return t?&emu13:which==1?&sys13:&stock13;
- unsigned lo=t?t->lo:real9;
- if(!lo){
-  if(!strcmp(t?t->range:realtext,"Unknown build"))return &version13;
+ const Hos15*hos=t?&t->hos:&real15;
+ if(!hos->lo){
+  if(hos->build[0]=='?')return &version13;
   return t?&target13:&read13;
  }
- int a=am9(lo),h=he9(lo);
+ int a=am9(hos),h=he9(hos);
  if(a<0)return &amOld13;
  if(h<0)return &hkOld13;
  if(a!=1)return &amUnknown13;
@@ -346,6 +387,10 @@ static lv_res_t ask(lv_obj_t*b){
  s_printf(text,"确定启动%s吗？\n%s",names[pending],pending==4?extras[pos]:pending?picked[pending]:"");
  if(pending==2)s_printf(text,"启动虚拟系统 %s 吗？\n%s",targets[choice].path+7,targets[choice].label);
  if(pending==1)s_printf(text,"在真实系统中运行自制软件？\n会直接使用主机存储。\n%s",picked[1]);
+ if(pending>=1&&pending<=3){
+  char version[80];hos_line15(version,pending==2?&targets[choice].hos:&real15);
+  strcat(text,"\n");strcat(text,version);
+ }
  for(char *q=text;*q;q++)if(*q=='#')*q='_';
  gui_mbox(text,buttons,confirm);return LV_RES_OK;
 }
@@ -378,12 +423,13 @@ static lv_obj_t*key8(lv_obj_t*w,int x,int y,int width,int h,lv_action_t fn){
  lv_btn_set_action(b,LV_BTN_ACTION_CLICK,fn);lv_group_add_obj(gui_group(),b);
  return b;
 }
-static lv_obj_t*tile8(lv_obj_t*w,unsigned i,const char*ic,const char*name,const char*sub,const char*state,lv_color_t color,lv_action_t fn){
+static lv_obj_t*tile8(lv_obj_t*w,unsigned i,const char*ic,const char*name,const char*sub,const char*version,const char*state,lv_color_t color,lv_action_t fn){
  lv_obj_t*b=key8(w,52+400*i,158,376,284,fn);
- txt8(b,&gui_icons_100,color,ic,-1,24);
- txt8(b,&gui_font_30,GUI_COL_TEXT,name,-1,140);
- txt8(b,&gui_font_20,DIM8,sub,-1,189);
- txt8(b,&gui_font_20,color,state,-1,234);
+ txt8(b,&gui_icons_100,color,ic,-1,10);
+ txt8(b,&gui_font_30,GUI_COL_TEXT,name,-1,version?113:140);
+ txt8(b,&gui_font_20,DIM8,sub,-1,version?157:189);
+ if(version)txt8(b,&gui_font_20,GUI_COL_TEXT,version,-1,193);
+ txt8(b,&gui_font_20,color,state,-1,236);
  return b;
 }
 static void heading8(lv_obj_t*w,const char*t,const char*detail){
@@ -437,16 +483,16 @@ static int recover_all(void){
  return a<0||h<0||x<0?-1:a||h||x;
 }
 static void read_versions(void){
- recovery=-1;nx_required=nx_installed=nx_install=0;hkver=real9=nt=ams=limit=0;
+ recovery=-1;nx_required=nx_installed=nx_install=0;hkver=nt=ams=limit=0;
  memset(slot,0,sizeof slot);config13=0;
- nextra=pos=0;strcpy(realtext,"Unknown");
+ nextra=pos=0;memset(&real15,0,sizeof real15);
  if(!g_sd_ok||sd_mount())return;
  migrate14();
  extern void recover_time13(void);recover_time13();
  recovery=recover_all();db_load9();load10();hkver=hk_scan();package();
- real9=sysver(realtext);enumerate9();entries();scan_extra();
- if(real9)nx_required=1;
- for(unsigned i=0;i<nt;i++)if(targets[i].lo)nx_required=1;
+ sysver(&real15);enumerate9();entries();scan_extra();
+ if(real15.lo)nx_required=1;
+ for(unsigned i=0;i<nt;i++)if(targets[i].hos.lo)nx_required=1;
  if(component9==3)nx_required=1;
  nx_installed=component9==3?on_sd12:component9==1?hkver:ams&0xffffff00;
 }
@@ -486,21 +532,22 @@ static void show_targets(void){
  heading8(w,detail11?"各虚拟系统的兼容性":"选择要启动的虚拟系统",line);
  for(unsigned i=0;i<5&&page9+i<nt;i++){
   Target*t=&targets[page9+i];lv_obj_t*b=emurows[i]=key8(w,52,150+i*81,1176,70,pick9);
-  char name[24]={0};memcpy(name,t->path+7,16);if(strlen(t->path+7)>16)strcpy(name+13,"...");
+  char name[24]={0};memcpy(name,t->path+7,14);if(strlen(t->path+7)>14)strcpy(name+11,"...");
   txt8(b,&gui_font_20,GUI_COL_TEXT,name,20,22);
-  txt8(b,&gui_font_20,DIM8,t->base?"分区":"文件",300,22);
-  txt8(b,&gui_font_20,DIM8,t->lo?t->range:"版本未知",395,22);
-  int a=am9(t->lo),h=he9(t->lo);
+  txt8(b,&gui_font_20,DIM8,t->media==MEDIA_RAW?"分区":t->media==MEDIA_FILE?"文件":"异常",257,22);
+  hos_line15(line,&t->hos);
+  txt8(b,&gui_font_20,t->hos.lo?GUI_COL_TEXT:GOLD8,line,347,22);
+  int a=am9(&t->hos),h=he9(&t->hos);
   const Reason13*r=reason13(2,t);
   if(detail11){
-   both9(line,t->lo);
-   txt8(b,&gui_font_20,a==1&&h==1?MINT8:GOLD8,line,681,22);
-  }else txt8(b,&gui_font_20,r->help?GOLD8:MINT8,r->label,853,22);
+   both9(line,&t->hos);
+   txt8(b,&gui_font_20,a==1&&h==1?MINT8:GOLD8,line,778,22);
+  }else txt8(b,&gui_font_20,r->help?GOLD8:MINT8,r->label,810,22);
   txt8(b,&gui_icons_20,DIM8,ICON_RIGHT,1122,23);
  }
  if(nt){for(unsigned j=0;j<5&&page9+j<nt;j++){Target*t=&targets[page9+j];if(!reason13(2,t)->help){lv_group_focus_obj(emurows[j]);break;}}}
  else txt8(w,&gui_font_25,DIM8,"没有找到虚拟系统，请检查 SD 卡。",-1,297);
- footer8(w,detail11?"问号表示兼容性未知。点击查看启动项。":"系统版本为估算值。无法确认兼容性时会禁止启动。");
+ footer8(w,detail11?"问号表示兼容性未知。点击查看启动项。":"估算来自 BOOT0。只有整个版本范围受支持时才可启动。");
  if(page9){actions[1]=key8(w,844,574,180,62,switchpage9);txt8(actions[1],&gui_font_20,GUI_COL_TEXT,"上一页",-1,17);}
  if(page9+5<nt){actions[3]=key8(w,1048,574,180,62,switchpage9);txt8(actions[3],&gui_font_20,GUI_COL_TEXT,"下一页",-1,17);}
 }
@@ -582,15 +629,15 @@ void component_page9(void){
  gui_set_back(gui_updates);read_versions();format11(v,nx_installed);
  s_printf(line,"当前版本   %s",v);
  heading8(w,component9==3?"测试版":"正式版",line);
- lv_obj_t*first=tile8(w,0,ICON_WIFI,"仅下载","保存到 SD 卡","不安装",BLUE8,wifi);
- tile8(w,1,ICON_REFRESH,"更新或重装","安装前自动备份",component9==3?"验证签名":"先检查兼容性",MINT8,automatic);
+ lv_obj_t*first=tile8(w,0,ICON_WIFI,"仅下载","保存到 SD 卡",NULL,"不安装",BLUE8,wifi);
+ tile8(w,1,ICON_REFRESH,"更新或重装","安装前自动备份",NULL,component9==3?"验证签名":"先检查兼容性",MINT8,automatic);
  FILINFO log;
  const char *marker=component9==3?(legacy_gui14()?"nxwifi/restoreX.dat":"nxboot/restoreX.dat"):
                      component9?"nxboot/restoreH.dat":"nxboot/restore7.dat";
  int backup=recovery>=0&&f_stat(marker,&log)==FR_OK;
  if(!backup&&recovery>=0&&component9!=3&&state14(marker)==0)
      backup=f_stat(component9?"nxwifi/restoreH.dat":"nxwifi/restore7.dat",&log)==FR_OK;
- tile8(w,2,ICON_SHIELD,"回滚","恢复更新前的文件",backup?"已有备份":"暂无备份",backup?GOLD8:DIM8,backup?rollback:unavailable8);
+ tile8(w,2,ICON_SHIELD,"回滚","恢复更新前的文件",NULL,backup?"已有备份":"暂无备份",backup?GOLD8:DIM8,backup?rollback:unavailable8);
  txt8(w,&gui_font_20,DIM8,component9==3?"仅更新界面。启动时按住音量加键可尝试载入备份。":component9?"更新 Hekate 和 Nyx，保留启动配置和其他工具。":"会替换系统组件和同名工具，请先备份自定义文件。",52,495);
  footer8(w,"更新时请保持供电。安装完成后请重启启动器。");
  lv_group_focus_obj(first);
@@ -601,7 +648,7 @@ static lv_res_t network13(lv_obj_t*b){
 }
 static void advanced11(void){
  lv_obj_t*w=page8("高级选项",0);component9=0;expert11=1;read_versions();
- char av[38],hv[38],v[128];format11(av,ams);format11(hv,hkver);
+ char av[38],hv[38],v[196];format11(av,ams);format11(hv,hkver);
  s_printf(v,"AMS %s    /    Hekate %s",av,hv);
  heading8(w,"启动与维护",v);
  actions[0]=row11(w,52,158,576,ICON_COGS,"Hekate","进入引导菜单",MINT8,ask);
@@ -610,8 +657,8 @@ static void advanced11(void){
  row11(w,652,288,576,ICON_REFRESH,"单项更新","单独下载、安装或恢复备份",BLUE8,manage11);
  row11(w,52,418,576,ICON_WRENCH,"硬件检测","打开英文工具箱",DIM8,hw11);
  row11(w,652,418,576,ICON_SDCARD,"虚拟系统详情","查看每个系统的兼容性",MINT8,detail_page11);
- char status[96];both9(status,real9);
- s_printf(v,"主机版本估算    %s    /    %s",real9?realtext:"未知",status);footer8(w,v);
+ char status[64],hos[80];both9(status,&real15);hos_line15(hos,&real15);
+ s_printf(v,"主机   %s    /    %s",hos,status);footer8(w,v);
  lv_group_focus_obj(actions[0]);
 }
 static lv_res_t emu11(lv_obj_t*b){
@@ -621,25 +668,29 @@ static lv_res_t emu11(lv_obj_t*b){
  return select9(b);
 }
 void gui_launcher(void){
- lv_obj_t*w=page8("NX Boot    /    0.14.0",1);
+ lv_obj_t*w=page8("NX Boot    /    0.15.0",1);
  gui_set_back(advanced11);
  expert11=0;component9=0;read_versions();
  heading8(w,"选择要进入的系统","");
  const Reason13*sys=reason13(1,NULL),*stock=reason13(3,NULL);
  const Reason13*emu=reason13(2,nt?&targets[0]:NULL);
  unsigned count=0;
- int mixed=0;
+
  for(unsigned j=0;j<nt;j++){
   const Reason13*r=reason13(2,&targets[j]);
   if(!r->help)count++;
-  if(r!=emu)mixed=1;
+
  }
  char line[96];
- if(count&&nt>1)s_printf(line,"%d 个可用，点此选择",count);
- else strcpy(line,mixed?"点此查看各系统状态":emu->label);
- actions[2]=tile8(w,0,ICON_SDCARD,"虚拟系统","使用 SD 卡上的独立系统",line,count?MINT8:GOLD8,emu11);
- actions[1]=tile8(w,1,ICON_CHIP,"真实系统","在主机存储上运行自制软件",sys->label,sys->help?GOLD8:MINT8,ask);
- actions[3]=tile8(w,2,ICON_SHIELD,"原版系统","使用主机内置的官方系统",stock->label,stock->help?GOLD8:BLUE8,ask);
+ char sysline[80],emuline[80];hos_line15(sysline,&real15);
+ if(nt==1)hos_line15(emuline,&targets[0].hos);
+ else if(nt>1)s_printf(emuline,"共 %d 个，点此选择系统",nt);
+ else strcpy(emuline,"HOS 未知");
+ if(nt>1)s_printf(line,"%d 个可以启动",count);
+ else strcpy(line,emu->label);
+ actions[2]=tile8(w,0,ICON_SDCARD,"虚拟系统","使用 SD 卡上的独立系统",emuline,line,count?MINT8:GOLD8,emu11);
+ actions[1]=tile8(w,1,ICON_CHIP,"真实系统","在主机存储上运行自制软件",sysline,sys->label,sys->help?GOLD8:MINT8,ask);
+ actions[3]=tile8(w,2,ICON_SHIELD,"原版系统","使用主机内置的官方系统",sysline,stock->label,stock->help?GOLD8:BLUE8,ask);
  lv_obj_t*check=row11(w,52,463,1176,ICON_WIFI,"一键更新","自动检查并更新 SD 卡上的软件，不升级主机系统",MINT8,basic11);
  footer8(w,recovery>0?"已恢复上次备份，请重新检查启动项。":!count||sys->help||stock->help?"点按黄色图标可查看原因和处理方法。":"");
  lv_group_focus_obj(count?actions[2]:stock->help?check:actions[3]);

@@ -1890,9 +1890,17 @@ join:
             for (t = 0; t < NET_LIMIT_MS; t++) {
                 poll_d2h();
                 int st = net_poll(&s_net);
-                if (st <= NET_REACHED)
-                    W->net_step = (u32)st;
-                if (s_net.gw_known || st == NET_FAILED)
+                /* An OFFER contains a proposed address. Publish only the ACK.
+                 * BPMP must see it before a slow gateway, DNS or TLS lookup. */
+                if (net_bound15(&s_net) && !W->ip_addr) {
+                    W->ip_addr = s_net.ip;
+                    W->dhcp_ms = s_net.dhcp_ms;
+                    W->net_step = WIFI_NET_BOUND;
+                    mbox_flush();
+                } else if (!W->ip_addr) {
+                    W->net_step = WIFI_NET_DHCP;
+                }
+                if ((W->ip_addr && s_net.gw_known) || st == NET_FAILED)
                     break;
                 udelay(1000);
                 s_net_ms++;
@@ -1900,7 +1908,7 @@ join:
                     hb();
             }
             s_net_up = false;
-            W->ip_addr = s_net.ip;
+            W->ip_addr = net_bound15(&s_net) ? s_net.ip : 0;
             W->ip_mask = s_net.mask;
             W->ip_gw = s_net.gw;
             W->ip_dns = s_net.dns;
@@ -1908,10 +1916,9 @@ join:
             W->ping_sent = s_net.ping_sent;
             W->ping_recv = s_net.ping_recv;
             W->ping_ms = s_net.ping_best_ms;
-            W->net_step = s_net.state == NET_REACHED ? WIFI_NET_REACHED
-                        : s_net.ip ? WIFI_NET_BOUND : WIFI_NET_DHCP;
-            if (s_net.gw_known && s_net.dns) {
-                W->net_step=WIFI_NET_BOUND;
+            W->net_step = W->ip_addr ? WIFI_NET_BOUND : WIFI_NET_DHCP;
+            mbox_flush();
+            if (W->ip_addr && s_net.gw_known && s_net.dns) {
                 downloading=true;
                 int ok=download(&s_net);
                 downloading=false;

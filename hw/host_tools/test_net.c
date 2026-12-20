@@ -34,6 +34,7 @@ typedef struct {
     net_t  *n;
     uint32_t now;
     int      arp_seen, discover_seen, request_seen, echo_seen;
+    int      ack_fault;
     int      drop_offer;               /* make the first discover go missing */
     int      no_echo;                  /* a gateway that routes nowhere */
     int      no_gw_option;             /* a lease with no router in it */
@@ -92,13 +93,15 @@ static void answer_dhcp(world_t *w, const uint8_t *bp, uint8_t kind)
     b[1] = 1;
     b[2] = 6;
     memcpy(b + 4, bp + 4, 4);          /* the xid back */
-    p32(b + 16, OUR_IP);               /* yiaddr */
+    if (kind == 5 && w->ack_fault == 1) return;
+    p32(b + 16, kind == 5 && w->ack_fault == 2 ? 0 :
+                kind == 5 && w->ack_fault == 3 ? OUR_IP + 1 : OUR_IP);               /* yiaddr */
     p32(b + 20, SRV_IP);               /* siaddr */
     memcpy(b + 28, STA_MAC, 6);
     p32(b + 236, 0x63825363u);
     uint32_t o = 240;
     b[o++] = 53; b[o++] = 1; b[o++] = kind;
-    b[o++] = 54; b[o++] = 4; p32(b + o, SRV_IP); o += 4;
+    b[o++] = 54; b[o++] = 4; p32(b + o, kind==5 && w->ack_fault==4 ? SRV_IP+1 : SRV_IP); o += 4;
     b[o++] = 1;  b[o++] = 4; p32(b + o, MASK);   o += 4;
     if (!w->no_gw_option) {
         b[o++] = 3; b[o++] = 4; p32(b + o, SRV_IP); o += 4;
@@ -248,6 +251,12 @@ int main(void)
     CHECK(st == NET_FAILED && n.ip == OUR_IP,
           "a lease with no router binds but goes no further");
 
+    CHECK(net_bound15(&n), "ACK without a router still confirms the Wi-Fi lease");
+    for(int mode=1;mode<=4;mode++){
+        memset(&w,0,sizeof(w));w.ack_fault=mode;
+        st=run(&w,&n,30000);
+        CHECK(st==NET_FAILED && n.ip && !net_bound15(&n), "OFFER or mismatched ACK cannot save a network");
+    }
     printf(fails ? "%d FAILED\n" : "all OK\n", fails);
     return fails ? 1 : 0;
 }

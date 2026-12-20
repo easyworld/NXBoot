@@ -79,6 +79,9 @@ typedef struct {
     net_u32  tries;
     const char *why;               /* set when state is NET_FAILED */
 } net_t;
+static inline bool net_bound15(const net_t *n) {
+    return n->dhcp_phase == 2 && n->ip != 0;
+}
 
 void net_init(net_t *n, const net_io_t *io, const net_u8 *mac,
               net_u32 ping_target);

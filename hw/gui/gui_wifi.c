@@ -234,6 +234,7 @@ static void _sanitize(char *dst, const char *src, u32 max)
 #include "time13.h"
 #include "profile13.h"
 #include "source14.h"
+static int retry15,unreadable15;
 static int autoTry13, wantSave13, stored13, clockFlags13, afterAuto13, missing13;
 static lv_obj_t *keyInfo13;
 static int secured13;
@@ -268,11 +269,37 @@ static void clear_input13(void){
     crypto_wipe(s_pick_psk,sizeof s_pick_psk);
     wantSave13=0;s_pick_ready=false;
 }
-static void remember_after_join13(void){
-    if(wantSave13&&W->join_req&&W->keyed&&W->ip_addr&&W->net_step>=WIFI_NET_BOUND){
-        stored13=remember13(s_pick_ssid,s_pick_psk)?1:-1;
+/* The network is remembered on a confirmed lease, independently of the
+ * update. Never clear CPU0's mailbox while it may still be downloading. */
+static void save_join15(void){
+    if(!wantSave13||W->magic!=WIFI_MBOX_MAGIC||!W->join_req||!W->keyed||
+       !W->ip_addr||W->net_step<WIFI_NET_BOUND)return;
+    wantSave13=0;
+    stored13=remember13(s_pick_ssid,s_pick_psk)?1:-1;
+    if(stored13<0){
+        network13_t check;
+        if(g_sd_ok&&!sd_mount()&&profile13(&check)<0)stored13=-2;
+        crypto_wipe(&check,sizeof check);
     }
+    crypto_wipe(s_pick_psk,sizeof s_pick_psk);
+    s_pick_ready=false;
+}
+static void remember_after_join13(void){
+    save_join15(); /* Early completion or cancellation between two UI ticks. */
     clear_input13();
+}
+static int retry_auto15(void){
+    if(!autoTry13||!W->join_req||W->ip_addr)return 0;
+    if(!retry15){retry15=1;return 1;}
+    autoTry13=0;afterAuto13=1;return 2;
+}
+static const char*join_status15(void){
+    if(stored13==-2)return "旧记录不可用，请先在网络与时间里忘记网络";
+    if(stored13<0)return "未保存网络，请检查 SD 卡";
+    if(stored13>0)return disabled13?"已记住，自动连接已关闭":"已记住网络";
+    if(W->ip_addr&&autoTry13)return "已自动连接";
+    if(W->ip_addr&&W->join_req&&!wantSave13)return "仅本次连接";
+    return "";
 }
 int network_info13(char*ssid,int*off,int*z,char*stamp){
     network13_t n;
@@ -901,7 +928,7 @@ static void batch_result12(void){
     }
     if(stored13||autoTry13){
         lv_label_set_text(s_cx_label[4],"Wi-Fi");
-        lv_label_set_text(s_cx_detail[4],stored13<0?"未能记住网络":stored13?(disabled13?"已记住，自动连接关闭":"已记住网络"):"已自动连接");
+        lv_label_set_text(s_cx_detail[4],join_status15());
     }
     const char*ct=clock_report13();
     if(ct){
@@ -1052,7 +1079,10 @@ static void _cx_update(void)
         _cx_detail(i, det);
         s_printf(out, "#%s %s#", st == CX_FAIL ? GUI_HEX_FAIL : GUI_HEX_HINT,
                  det);
-        lv_label_set_text(s_cx_detail[i], det[0]&&expert11 ? out : "");
+        if(i==3&&W->ip_addr&&*join_status15()){
+            s_printf(out,"#%s %s#",stored13<0?GUI_HEX_FAIL:GUI_HEX_HINT,join_status15());
+            lv_label_set_text(s_cx_detail[i],out);
+        }else lv_label_set_text(s_cx_detail[i],det[0]&&expert11?out:"");
     }
 
 
@@ -1193,6 +1223,7 @@ static void _stop(void)
     if (s_running) {
         wifi_cpu0_stop();
         bpmp_mmu_maintenance(BPMP_MMU_MAINT_CLN_INV_WAY,false);
+        save_join15();
         if(W->net_step!=WIFI_NET_REACHED)checkpoint_all12(1);
         s_running = false;
     }
@@ -1274,12 +1305,14 @@ static void _finish(void)
     _stop();
     memset((void*)W->join_psk,0,sizeof W->join_psk);
     memset(s_pick_psk,0,sizeof s_pick_psk);
-    if(autoTry13&&W->join_req&&!W->ip_addr){
-        autoTry13=0;afterAuto13=1;
+    if(retry_auto15()){
         _cx_close();
         if(s_chip_up){wifi_chip_stop();s_chip_up=false;_off_sync();}
         _run();
         return;
+    }
+    if(!W->join_req&&unreadable15&&W->result==WIFI_OK){
+        lv_label_set_text(s_log,"旧网络记录不可用。\n\n请到高级选项中的网络与时间，忘记旧网络后重新连接。\n\n也可选择仅本次连接。");
     }
     if(!W->join_req&&missing13&&s_fw_ok){
         if(expert11)_log(GUI_HEX_HINT,ICON_INFO,"已使用无线固件缓存，无需 prod.keys。");
@@ -1327,6 +1360,7 @@ static void _tick(void *param)
         if (s_last_step > WIFI_ST_ENUM)
             _log(GUI_HEX_HINT, ICON_INFO, _step_name(s_last_step));
     }
+    save_join15();
     if(W->done!=WIFI_MBOX_DONE)checkpoint_all12(0);
     _cx_update();
     if (W->done == WIFI_MBOX_DONE) {
@@ -1366,6 +1400,8 @@ static void _run(void)
 {
     char why[128];
     _cx_close();stored13=clockFlags13=0;
+    /* Clear stale results before any early return that may call _stop. */
+    memset((void *)W,0,sizeof(wifi_mbox_t));
     if(!preflight13()){clear_input13();gui_hide(s_btn,false);return;}
     s_logbuf[0] = 0;
     lv_label_set_text(s_log,expert11?"":"正在搜索附近的无线网络，请稍候。");
@@ -1376,7 +1412,7 @@ static void _run(void)
     gui_refresh_now();
 
 #ifndef HAVE_CPU_WIFI
-    _log(GUI_HEX_FAIL, ICON_FAIL, "no CPU0 Wi-Fi image in build");
+    clear_input13();_log(GUI_HEX_FAIL, ICON_FAIL, "no CPU0 Wi-Fi image in build");
     gui_hide(s_btn, false);
     return;
 #else
@@ -1406,13 +1442,12 @@ static void _run(void)
     u32 nvlen = wlanfw_nvram_binary(s_fw.nvram, s_fw.nvram_len,
                                     (u8 *)WIFI_NVRAM_ADDR, WIFI_NVRAM_MAX);
     if (!nvlen || s_fw.fw_len > WIFI_FW_MAX || cpu_wifi_bin_size > WIFI_IMG_MAX) {
-        _log(GUI_HEX_FAIL, ICON_FAIL, nvlen ? "firmware too large to stage"
+        clear_input13();_log(GUI_HEX_FAIL, ICON_FAIL, nvlen ? "firmware too large to stage"
                                             : "NVRAM unusable");
         gui_hide(s_btn, false);
         return;
     }
     memcpy((void *)WIFI_FW_ADDR, s_fw.fw, s_fw.fw_len);
-    memset((void *)W, 0, sizeof(wifi_mbox_t));
     W->component=component9;W->floor10=latest10(4);
     W->install=nx_install;W->installed=nx_installed;
     W->fw_len = s_fw.fw_len;
@@ -1467,7 +1502,7 @@ static void _run(void)
             "#" GUI_HEX_ACCENT " " ICON_WIFI "#  正在连接...");
         char safe[40];_sanitize(safe,(const char*)W->join_ssid,32);
         _cx_open(safe,W->use_saved13||W->join_psk[0]!=0);
-        if(autoTry13)lv_label_set_text(s_cx_note,"正在连接已记住的 Wi-Fi...");
+        if(autoTry13)lv_label_set_text(s_cx_note,retry15?"正在重试已记住的 Wi-Fi...":"正在连接已记住的 Wi-Fi...");
     } else {
         for (u32 r = 0; r < ROWS_MAX; r++)
             gui_hide(s_row[r], true);
@@ -1508,6 +1543,7 @@ static lv_res_t _act_off(lv_obj_t *btn)
     _cx_close();
     _stop();
     autoTry13=afterAuto13=0;
+    if(stored13)lv_label_set_text(s_log,join_status15());
     if(s_chip_up)wifi_chip_stop();
     s_chip_up = false;
     _off_sync();                /* nothing left for it to turn off */
@@ -1588,13 +1624,17 @@ void gui_wifi_scan(void)
     }
     s_running = false;
     s_task = NULL;
-    autoTry13=afterAuto13=wantSave13=0;
+    retry15=autoTry13=afterAuto13=wantSave13=0;
     s_pick_ready=false;
     read_prefs14();
     if(!preflight13())return;
     network13_t n;
-    autoTry13=!disabled13&&profile13(&n)==1;
+    int existing15=profile13(&n);
+    unreadable15=existing15<0;
+    autoTry13=!disabled13&&existing15==1;
     crypto_wipe(&n,sizeof n);
+    if(existing15<0)
+        lv_label_set_text(s_log,"旧网络记录不可用。请在网络与时间里忘记网络后重新连接。");
     if(autoTry13||!expert11)_run();
 
 }
