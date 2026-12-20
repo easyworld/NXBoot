@@ -6,14 +6,22 @@ For Switch 1 hardware testing only. Back up your SD card and keep a separate kno
 
 Older releases use `WiFiDownloader.bin`. An online GUI update keeps that working entry and any existing boot shortcuts. To switch to the new filename, use the SD ZIP and select `NXBoot.bin` in your injector or boot configuration. Keep the old entry until you have verified the new one.
 
+### SD layout and download source in 0.14.0
+
+A complete installation uses `nxboot/gui.bin`, `nxboot/compat.db`, `nxboot/wlan_fw.bin` and `nxboot/wlan_nvram.txt`. An existing valid pair of wireless files in `hwtest/` can be copied together automatically on first wireless use if both new paths are empty. The old pair stays on the card. Conflicting or partial pairs are never combined. Known settings, download checkpoints and time caches from `nxwifi/` migrate where possible. Keep the old directory until the new loader and recovery entry have been tested.
+
+GitHub remains the default. To use an alternative, select 高级选项 → 网络与时间 → 下载源 or copy `nxboot/config.example.ini` to `nxboot/config.ini` and set `source=custom`, `custom_url=https://mirror.example.com/` and optionally `token=...`. The alias `cloudflare` also needs an explicit URL. Use a DNS name with a supported public TLS chain and no port, query, fragment, user info or redirects. Test mode validates the signed catalog on the custom server with no GitHub fallback. Updates allow fallback unless `fallback_github=0`. Credentials are never forwarded during fallback. Changing the address in the UI clears the token. Keep your configuration and temporary copies private.
+
+Connection settings include `connect_timeout` (3–30 seconds) and `retry_count` (0–4). The optional network and time fields in the example override remembered preferences. Timezone accepts `auto` or a standard offset such as `+08:00`. An invalid configuration stops the network operation without overwriting the file. Offline boot remains available.
+
 ### Network and time
 
 Choose 记住并连接 to remember one WPA2 network on this SD card after a successful connection. 仅本次 leaves the previous profile unchanged. Entering an update screen attempts the remembered network once. Offline boot does not require Wi-Fi. Use 高级选项 → 网络与时间 to disable automatic connections, forget the network or select the Hekate standard time zone.
 
-The saved profile contains a reusable network credential. It is sealed with a board-specific value derived from public chip identifiers. Anyone with access to both the card and that device may be able to recover it. Keep `nxwifi/wifi.dat` and its temporary copies private. Use 忘记网络 before sharing a card. Do not distribute personal SD card backups.
+The saved profile contains a reusable network credential. It is sealed with a board-specific value derived from public chip identifiers. Anyone with access to both the card and that device may be able to recover it. Keep `nxboot/wifi.dat`, legacy `nxwifi/wifi.dat` and its temporary copies private. Use 忘记网络 before sharing a card. Do not distribute personal SD card backups.
 
 After multi-source time synchronization and a validated catalog check, NX Boot caches a UTC reference for the current console. It can adjust the existing time offset in `bootloader/nyx.ini` if the standard time zone can be recognized or is chosen manually. It preserves the existing summer time setting. It leaves the hardware RTC alone.
 
-The GUI ZIP is for the online updater only. It replaces nxwifi/gui.bin while leaving the recovery loader intact. Hold VOL+ when starting the payload to try nxwifi/rescue.bin after an update. VOL- skips the GUI. Test releases can contain bugs. No warranty.
+The GUI ZIP is for the online updater only. Its internal `nxwifi/gui.bin` name remains compatible with older clients. It replaces the running installation's GUI in `nxboot/` or the legacy `nxwifi/` directory and keeps the loader untouched. Hold VOL+ on startup to try the rescue image. VOL- skips the GUI. Test releases can contain bugs. No warranty.
 
 Each release includes a corresponding source archive with rebuild.sh and license notices. Based on HWTest-RCM and Hekate with modifications for launch selection, networking, signed updates and rollback. See licenses/ and individual source files for third-party notices. This repository is for releases only.
