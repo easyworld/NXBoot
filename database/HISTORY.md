@@ -1,6 +1,6 @@
 # Offline compatibility baseline
 
-Revision 2 includes 32 BOOT0 date ranges, 33 Atmosphère versions and 34 Hekate versions. This is the evidence snapshot used to initialize older installations. New releases continue to be checked independently by the scheduled workflow. For current rules see [rules.json](rules.json).
+Revision 2 includes 32 BOOT0 date ranges, 33 Atmosphère versions and 34 Hekate versions. This is the evidence snapshot used to initialize older installations. New releases continue to be checked independently by the scheduled workflow. See the [offline manifest](manifest.json) and [current rules](https://github.com/easyworld/NXBoot-Database/blob/main/rules.json).
 
 Each row applies to one exact component version. The existing project policy uses HOS 1.0.0 as the floor. The listed HOS ceiling is an upper bound for that version, subject to the installed package header and the console's entire estimated range. For example, a 23.5.0 ceiling does not establish support for an estimate of 23.5.0 through 23.6.0. Binary identity, boot entry selection and hardware behavior require separate checks.
 

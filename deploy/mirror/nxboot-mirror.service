@@ -1,0 +1,28 @@
+[Unit]
+Description=NX Boot private download mirror
+After=local-fs.target
+
+[Service]
+Type=simple
+User=nxboot
+Group=www-data
+Environment=NXBOOT_DATA_DIR=/var/lib/nxboot-mirror
+Environment=NXBOOT_SOCKET=/run/nxboot-mirror/origin.sock
+RuntimeDirectory=nxboot-mirror
+RuntimeDirectoryMode=0750
+ExecStart=/usr/bin/python3 -IB /opt/nxboot-mirror/server.py
+Restart=on-failure
+RestartSec=5s
+UMask=0077
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectHome=yes
+ProtectSystem=strict
+PrivateNetwork=yes
+RestrictAddressFamilies=AF_UNIX
+RestrictSUIDSGID=yes
+
+[Install]
+WantedBy=multi-user.target

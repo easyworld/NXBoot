@@ -1,0 +1,77 @@
+# 构建与测试
+
+[返回首页](../README.md) · [使用指南](usage.md) · [自建下载源](self-hosting.md)
+
+## 从源码构建 SD 目录
+
+准备 Git、Bash 和能运行 Linux amd64 容器的 Docker。Windows 可使用 Git Bash 和 Docker Desktop 的 Linux 容器模式。依赖源码已随仓库提供，无需初始化子模块。
+
+```bash
+git clone https://github.com/easyworld/NXBoot-Releases.git
+cd NXBoot-Releases
+bash tools/build.sh
+```
+
+[构建脚本](../tools/build.sh) 按摘要拉取工具链镜像，挂载只读源码并在禁用网络的临时容器中运行 [rebuild.sh](../rebuild.sh)。首次拉取镜像需要网络。输出目录如下。
+
+```text
+dist/
+├── bootloader/payloads/NXBoot.bin
+└── nxboot/
+    ├── gui.bin
+    ├── compat.db
+    └── config.example.ini
+```
+
+脚本只覆盖以上四个输出文件。请使用独立的构建目录，避免将 SD 卡上的私人设置混入分发包。若只需要使用启动器，直接下载 [SD 安装包](https://github.com/easyworld/NXBoot-Releases/releases)。
+
+## 验证 v0.15.0
+
+使用相同的镜像和源文件重建后，可用 `sha256sum` 比较两个二进制文件。以下校验值适用于 v0.15.0。
+
+| 文件 | SHA-256 |
+| --- | --- |
+| `bootloader/payloads/NXBoot.bin` | `9a83a9a511cd158abb0f8098faf2ec234ee37147efeabb696dfbfdf742d19a4e` |
+| `nxboot/gui.bin` | `f47c9d09abd3d12b8edac9985f91d781bdcfab70d605a5830f105ad285292bd2` |
+
+如需还原特定测试版，请在相应 Release 的附件中选择 `NXBoot-<版本>-source.tar.gz`。v0.10.0 至 v0.15.0 的原始标签只包含当时的发布说明及许可证，GitHub 自动打包的标签源码不含完整构建文件。
+
+## 本地测试
+
+在 Linux 上安装 Python 3、GCC 和 UBSan。镜像测试还需要 Python 的 `cryptography` 包或 OpenSSL 3。下列测试使用模拟存储、网络事件和公开签名样本，不需要连接主机或访问外网。
+
+```bash
+python3 -B tests/hostest15.py
+python3 -B tests/reconnect15test.py
+gcc -O2 -DNET_HOST -fsanitize=undefined -fno-sanitize-recover=all \
+  hw/host_tools/test_net.c hw/cpu_wifi/net.c -o /tmp/nxboot-test-net
+/tmp/nxboot-test-net
+python3 -B -m unittest discover -s deploy/mirror -v
+```
+
+[持续集成](../.github/workflows/check.yml) 对主分支和拉取请求执行编译与测试。工作流不发布 Release，也不需要发布签名密钥。实际的无线连接、硬件兼容性和引导结果仍需真机验证。
+
+## 代码导览
+
+| 路径 | 内容 |
+| --- | --- |
+| [hw/gui/launcher.c](../hw/gui/launcher.c) | 主页、版本检测、启动目标与交接 |
+| [hw/gui/gui_wifi.c](../hw/gui/gui_wifi.c) | 连接界面、下载状态和网络偏好 |
+| [hw/cpu_wifi](../hw/cpu_wifi/) | 无线通信和网络状态机 |
+| [download.c](../download.c) | 对时、HTTPS、签名清单、断点续传和组件校验 |
+| [database](../database/) | 离线兼容性规则、数据库和发布公钥 |
+| [deploy/mirror](../deploy/mirror/) | 可选的私有更新镜像及其测试 |
+| [sources.txt](../sources.txt) | 上游依赖及参考项目的版本记录 |
+
+`hw/README.md` 是上游硬件诊断项目的说明。NX Boot 的默认编译入口为仓库根目录的脚本。构建参数中的 `GUI_VERSION` 属于上游界面，与启动器显示的版本号独立。
+
+## 更新中文字符
+
+常规编译直接使用已生成的 `hw/gui/zh11.c`。新增中文文案时，使用 Pillow 和 Noto Sans CJK SC Medium 重新生成字形。字形工具从指定的界面源文件中收集字符，新加源文件时需一并更新扫描列表。
+
+```bash
+cd hw/gui
+python3 ../../tools/build_zh_font.py /path/to/NotoSansCJKsc-Medium.otf
+```
+
+字体使用说明见 [Noto 字体许可](../licenses/Noto-OFL.txt)。生成字形后应重新构建并在界面上检查换行与缺字。

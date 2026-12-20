@@ -1,0 +1,32 @@
+# Device and operator state
+config.ini
+*.keys
+*.key
+*.p12
+*.pfx
+*.dpapi
+.env
+.env.*
+download.sha256
+wlan_fw.bin
+wlan_nvram.txt
+wifi.dat
+prefs.dat
+*.part
+*.sock
+*.log
+/inbox/
+/private/
+/dist/
+/out/
+deploy/mirror/current
+deploy/mirror/snapshots/
+deploy/mirror/.sync.lock
+
+# Local tooling
+__pycache__/
+*.py[cod]
+.venv/
+.DS_Store
+.vscode/
+.idea/

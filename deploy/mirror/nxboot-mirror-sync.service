@@ -1,0 +1,23 @@
+[Unit]
+Description=Verify and publish NX Boot updates
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=oneshot
+User=nxboot
+Group=nxboot
+Environment=NXBOOT_DATA_DIR=/var/lib/nxboot-mirror
+StateDirectory=nxboot-mirror
+StateDirectoryMode=0700
+ExecStart=/usr/bin/python3 -IB /opt/nxboot-mirror/sync.py
+TimeoutStartSec=28min
+UMask=0077
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectHome=yes
+ProtectSystem=strict
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK
+RestrictSUIDSGID=yes

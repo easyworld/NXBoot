@@ -1,0 +1,11 @@
+[Unit]
+Description=Check the signed NX Boot catalog every 30 minutes
+
+[Timer]
+OnCalendar=*-*-* *:26,56:00
+Persistent=true
+RandomizedDelaySec=45s
+Unit=nxboot-mirror-sync.service
+
+[Install]
+WantedBy=timers.target

@@ -1,37 +1,41 @@
-# NX Boot · test builds
+# NX Boot
 
-[Download test releases and corresponding source](https://github.com/easyworld/NXBoot-Releases/releases) · [Signed compatibility database](https://github.com/easyworld/NXBoot-Database)
+适用于第一代 Nintendo Switch 的中文启动器。开机时选择要进入的系统，联网后可一次检查并更新 SD 卡上的 Atmosphère、Hekate、NX Boot 界面和兼容性数据库。
 
-For Switch 1 hardware testing only. Back up your SD card and keep a separate known-good loader. Merge the SD ZIP at the card root and launch `bootloader/payloads/NXBoot.bin` (0.13.0 and later). Requires an existing compatible Hekate setup for OS launch. No console keys or wireless firmware are distributed.
+[下载测试版](https://github.com/easyworld/NXBoot-Releases/releases) · [使用指南](docs/usage.md) · [自建下载源](docs/self-hosting.md) · [构建与测试](docs/build.md) · [兼容性数据库](https://github.com/easyworld/NXBoot-Database)
 
-Older releases use `WiFiDownloader.bin`. An online GUI update keeps that working entry and any existing boot shortcuts. To switch to the new filename, use the SD ZIP and select `NXBoot.bin` in your injector or boot configuration. Keep the old entry until you have verified the new one.
+![NX Boot 首页，提供虚拟系统、真实系统、原版系统和一键更新](docs/images/home.png)
 
-### 0.15.0 HOS detection and Wi-Fi
+*模拟器截图。系统版本和可启动状态取决于主机及 SD 卡上的实际配置。*
 
-The physical and stock entries share one sysMMC reading. Each partition or file emuMMC has a separate result and is rechecked before launch. The stock build uses BOOT0 estimates, including single-version rows. A range must be fully covered by both component rules. Unknown targets stay unavailable without blocking supported ones.
+## 快速开始
 
-The optional linked `trusted_hos15` provider is reserved for directly accessible, current and target-verified version metadata. No such provider is present in this RCM build. A simulated provider is used only for regression tests. There is no user-supplied SD version override.
+需要能运行 RCM payload 的主机、可用的 Hekate 配置和一张已备份的 SD 卡。建议保留独立可用的 Hekate 启动入口。
 
-Select 记住并连接 to save after authentication and a confirmed DHCP lease, even if the subsequent download fails. Entering an online feature tries the saved profile and retries one failed association or lease. The offline home screen leaves the radio off. A damaged profile or one belonging to another board is protected from automatic replacement. Use 忘记网络 only when ready to remove the old record.
+1. 打开 [Releases](https://github.com/easyworld/NXBoot-Releases/releases)，下载文件名以 **`-SD.zip`** 结尾的安装包。
+2. 将压缩包解压到 SD 卡根目录，合并同名文件夹。保留自己的启动配置、网络设置和虚拟系统。
+3. 使用现有的 payload 加载方式运行 `bootloader/payloads/NXBoot.bin`。
+4. 在首页轻触目标系统，核对启动确认页中的系统和路径。也可以用音量键切换、电源键确认。
 
-From the unpacked source root, run `python3 tests/hostest15.py` and `python3 tests/reconnect15test.py` on a POSIX host with GCC and UBSan. The DHCP state machine also has its own test in `hw/host_tools/test_net.c`.
+> 项目处于测试阶段。更新会写入 SD 卡，请保持供电。离线启动不需要连接 Wi-Fi。发布包不含主机密钥或无线固件。
 
-### SD layout and download source since 0.14.0
+## 功能
 
-A complete installation uses `nxboot/gui.bin`, `nxboot/compat.db`, `nxboot/wlan_fw.bin` and `nxboot/wlan_nvram.txt`. An existing valid pair of wireless files in `hwtest/` can be copied together automatically on first wireless use if both new paths are empty. The old pair stays on the card. Conflicting or partial pairs are never combined. Known settings, download checkpoints and time caches from `nxwifi/` migrate where possible. Keep the old directory until the new loader and recovery entry have been tested.
+| 操作 | 说明 |
+| --- | --- |
+| 选择系统 | 通过 Hekate 进入虚拟系统、真实系统的自制模式或原版系统。支持多个分区型和文件型 emuMMC。 |
+| 检查兼容性 | 为每个目标独立估算系统版本。点按不可用的目标可查看原因，其他目标仍可选择。 |
+| 一键更新 | 连接一次 Wi-Fi，检查并更新已安装的组件。主机系统固件保持不变。 |
+| 单项维护 | 在高级选项中单独更新组件、查看备份、回滚或启动其他 payload。 |
+| 下载与校验 | 默认使用 GitHub，支持自建 HTTPS 下载源、自动重试、断点续传、签名清单和 SHA-256 校验。 |
 
-GitHub remains the default. To use an alternative, select 高级选项 → 网络与时间 → 下载源 or copy `nxboot/config.example.ini` to `nxboot/config.ini` and set `source=custom`, `custom_url=https://mirror.example.com/` and optionally `token=...`. The alias `cloudflare` also needs an explicit URL. Use a DNS name with a supported public TLS chain and no port, query, fragment, user info or redirects. Test mode validates the signed catalog on the custom server with no GitHub fallback. Updates allow fallback unless `fallback_github=0`. Credentials are never forwarded during fallback. Changing the address in the UI clears the token. Keep your configuration and temporary copies private.
+## 文档
 
-Connection settings include `connect_timeout` (3–30 seconds) and `retry_count` (0–4). The optional network and time fields in the example override remembered preferences. Timezone accepts `auto` or a standard offset such as `+08:00`. An invalid configuration stops the network operation without overwriting the file. Offline boot remains available.
+- [使用指南](docs/usage.md) 涵盖 SD 卡目录、首次联网、兼容性提示和恢复操作。
+- [自建下载源](docs/self-hosting.md) 介绍如何在 Linux 服务器部署私有镜像，以及如何验证下载和续传。
+- [构建与测试](docs/build.md) 提供可复现的容器构建命令和本地回归测试。
+- [报告问题](https://github.com/easyworld/NXBoot-Releases/issues) 时请附上主机型号、软件版本、操作步骤和错误提示。请遮挡序列号、网络标识和令牌，避免上传私人 SD 卡配置。
 
-### Network and time
+## 来源与许可
 
-Choose 记住并连接 to remember one WPA2 network on this SD card after a successful connection. 仅本次 leaves the previous profile unchanged. Entering an update screen attempts the remembered network once. Offline boot does not require Wi-Fi. Use 高级选项 → 网络与时间 to disable automatic connections, forget the network or select the Hekate standard time zone.
-
-The saved profile contains a reusable network credential. It is sealed with a board-specific value derived from public chip identifiers. Anyone with access to both the card and that device may be able to recover it. Keep `nxboot/wifi.dat`, legacy `nxwifi/wifi.dat` and its temporary copies private. Use 忘记网络 before sharing a card. Do not distribute personal SD card backups.
-
-After multi-source time synchronization and a validated catalog check, NX Boot caches a UTC reference for the current console. It can adjust the existing time offset in `bootloader/nyx.ini` if the standard time zone can be recognized or is chosen manually. It preserves the existing summer time setting. It leaves the hardware RTC alone.
-
-The GUI ZIP is for the online updater only. Its internal `nxwifi/gui.bin` name remains compatible with older clients. It replaces the running installation's GUI in `nxboot/` or the legacy `nxwifi/` directory and keeps the loader untouched. Hold VOL+ on startup to try the rescue image. VOL- skips the GUI. Test releases can contain bugs. No warranty.
-
-Each release includes a corresponding source archive with rebuild.sh and license notices. Based on HWTest-RCM and Hekate with modifications for launch selection, networking, signed updates and rollback. See licenses/ and individual source files for third-party notices. This repository is for releases only.
+NX Boot 基于 [HWTest-RCM](https://github.com/Creased/HWTest-RCM) 和 [Hekate](https://github.com/CTCaer/hekate) 开发。依赖及参考项目见 [版本清单](sources.txt)。各第三方组件保留其原始版权和许可声明，详见 [licenses](licenses/) 和对应文件头。
