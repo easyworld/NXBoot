@@ -1,10 +1,13 @@
 """Offline tests for sync.py. No outbound requests or production writes."""
+import base64
+from contextlib import contextmanager
 from copy import deepcopy
 from hashlib import sha256
 import json
 import os
 from pathlib import Path
 import struct
+import subprocess
 import tempfile
 import unittest
 from unittest.mock import MagicMock, patch
@@ -12,36 +15,65 @@ from unittest.mock import MagicMock, patch
 import sync
 
 
-def fixture(serial=10, versions=(1, 1, 1), revision=2):
-    """Synthetic entries for parser and storage tests only. Signatures are tested separately."""
-    db = (struct.pack('<4sIII', b'NXD1', revision, 1, 1) +
-          struct.pack('<8sII', b'20260101', 0x1000000, 0x1010000) +
-          struct.pack('<IIII', 0, 0x1000000, 0x1000000, 0x1010000) + bytes(64))
+def fixture(serial=10, versions=(1, 1, 1), revision=2, db=None):
+    """Synthetic catalog and matching assets, with space for the catalog signature."""
+    if db is None:
+        db = (struct.pack('<4sIII', b'NXD1', revision, 1, 1) +
+              struct.pack('<8sII', b'20260101', 0x1000000, 0x1010000) +
+              struct.pack('<IIII', 0, 0x1000000, 0x1000000, 0x1010000) + bytes(64))
     raw = struct.pack('<4sIII', b'NXC1', serial, len(db), 3)
     files = {}
-    for i, (repo, major) in enumerate(zip(sync.REPOS, versions)):
-        v = '{}.0.0'.format(major)
+    for i, (repo, version) in enumerate(zip(sync.REPOS, versions)):
+        major, minor, patchlevel = (version, 0, 0) if isinstance(version, int) else version
+        v = '{}.{}.{}'.format(major, minor, patchlevel)
+        number = major << 24 | minor << 16 | patchlevel << 8
         name = ['Atmosphere-' + v, 'Hekate-' + v, 'NXBoot-' + v + '-GUI'][i] + '.zip'
         url = 'https://github.com/{}/releases/download/{}{}/{}'.format(repo, 'v' if i else '', v, name)
         data = files[name] = bytes([major, i]) * 32768
-        raw += struct.pack('<II32s256s', major << 24, len(data), sha256(data).digest(), url.encode())
+        raw += struct.pack('<II32s256s', number, len(data), sha256(data).digest(), url.encode())
     return raw + db + bytes(64), files
+
+
+@contextmanager
+def signed_fixture():
+    """Check the distributed DB, then sign both layers with an in-memory test key."""
+    db = (Path(__file__).resolve().parents[2] / 'database' / 'compat.db').read_bytes()
+    sync.verify(db)
+    key = subprocess.check_output(['openssl', 'genpkey', '-algorithm', 'ED25519'])
+    public = subprocess.check_output(['openssl', 'pkey', '-pubout', '-outform', 'DER'], input=key)
+
+    def sign(body):
+        with tempfile.NamedTemporaryFile() as f:
+            f.write(body)
+            f.flush()
+            signature = subprocess.check_output(
+                ['openssl', 'pkeyutl', '-sign', '-rawin', '-inkey', '/dev/stdin', '-in', f.name],
+                input=key)
+        return body + signature
+
+    raw, files = fixture(versions=((1, 12, 3), (6, 5, 6), (0, 16, 0)), db=sign(db[:-64]))
+    with patch.object(sync, 'PUBLISHER', base64.b64encode(public).decode('ascii')):
+        yield sign(raw[:-64]), files, sign
 
 
 class SignatureTest(unittest.TestCase):
     def test_signed_catalog_and_db(self):
-        # NXBoot-Database public catalog, serial 10. This is never used at runtime.
-        path = Path(__file__).resolve().parent / 'fixtures' / 'catalog-v10.bin'
-        raw = path.read_bytes()
-        data = sync.decode(raw)
-        self.assertEqual(data['serial'], 10)
-        self.assertEqual(data['db'], raw[904:-64])
-        for payload in (raw, data['db']):
-            with self.assertRaises(sync.Invalid):
-                sync.verify(payload[:18] + bytes([payload[18] ^ 1]) + payload[19:])
-            with self.assertRaises(sync.Invalid):
-                sync.verify(payload[:-1] + bytes([payload[-1] ^ 1]))
-        self.assertEqual(len(data['entries']), 3)
+        with signed_fixture() as (raw, _, sign):
+            data = sync.decode(raw)
+            self.assertEqual(data['serial'], 10)
+            self.assertEqual(data['db'], raw[904:-64])
+            self.assertEqual(len(data['entries']), 3)
+            self.assertEqual(data['entries'][2]['url'],
+                             'https://github.com/easyworld/NXBoot/releases/download/'
+                             'v0.16.0/NXBoot-0.16.0-GUI.zip')
+            for payload in (raw, data['db']):
+                with self.assertRaises(sync.Invalid):
+                    sync.verify(payload[:18] + bytes([payload[18] ^ 1]) + payload[19:])
+                with self.assertRaises(sync.Invalid):
+                    sync.verify(payload[:-1] + bytes([payload[-1] ^ 1]))
+            for src, dst in [(b'github.com', b'github.net'), (b'/NXBoot/', b'/NXToys/')]:
+                with self.assertRaisesRegex(sync.Invalid, 'unapproved release URL'):
+                    sync.decode(sign(raw[:-64].replace(src, dst)))
 
 
 class MirrorTest(unittest.TestCase):

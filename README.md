@@ -2,7 +2,7 @@
 
 适用于第一代 Nintendo Switch 的中文启动器。开机时选择要进入的系统，联网后可一次检查并更新 SD 卡上的 Atmosphère、Hekate、NX Boot 界面和兼容性数据库。
 
-[下载测试版](https://github.com/easyworld/NXBoot-Releases/releases) · [使用指南](docs/usage.md) · [自建下载源](docs/self-hosting.md) · [构建与测试](docs/build.md) · [兼容性数据库](https://github.com/easyworld/NXBoot-Database)
+[下载测试版](https://github.com/easyworld/NXBoot/releases) · [使用指南](docs/usage.md) · [自建下载源](docs/self-hosting.md) · [构建与测试](docs/build.md) · [兼容性数据库](https://github.com/easyworld/NXBoot-Database)
 
 ![NX Boot 首页，提供虚拟系统、真实系统、原版系统和一键更新](docs/images/home.png)
 
@@ -12,7 +12,7 @@
 
 需要能运行 RCM payload 的主机、可用的 Hekate 配置和一张已备份的 SD 卡。建议保留独立可用的 Hekate 启动入口。
 
-1. 打开 [Releases](https://github.com/easyworld/NXBoot-Releases/releases)，下载文件名以 **`-SD.zip`** 结尾的安装包。
+1. 打开 [Releases](https://github.com/easyworld/NXBoot/releases)，下载文件名以 **`-SD.zip`** 结尾的安装包。
 2. 将压缩包解压到 SD 卡根目录，合并同名文件夹。保留自己的启动配置、网络设置和虚拟系统。
 3. 使用现有的 payload 加载方式运行 `bootloader/payloads/NXBoot.bin`。
 4. 在首页轻触目标系统，核对启动确认页中的系统和路径。也可以用音量键切换、电源键确认。
@@ -34,7 +34,7 @@
 - [使用指南](docs/usage.md) 涵盖 SD 卡目录、首次联网、兼容性提示和恢复操作。
 - [自建下载源](docs/self-hosting.md) 介绍如何在 Linux 服务器部署私有镜像，以及如何验证下载和续传。
 - [构建与测试](docs/build.md) 提供可复现的容器构建命令和本地回归测试。
-- [报告问题](https://github.com/easyworld/NXBoot-Releases/issues) 时请附上主机型号、软件版本、操作步骤和错误提示。请遮挡序列号、网络标识和令牌，避免上传私人 SD 卡配置。
+- [报告问题](https://github.com/easyworld/NXBoot/issues) 时请附上主机型号、软件版本、操作步骤和错误提示。请遮挡序列号、网络标识和令牌，避免上传私人 SD 卡配置。
 
 ## 来源与许可
 

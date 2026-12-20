@@ -1,6 +1,6 @@
 # 使用指南
 
-[返回首页](../README.md) · [下载测试版](https://github.com/easyworld/NXBoot-Releases/releases) · [自建下载源](self-hosting.md)
+[返回首页](../README.md) · [下载测试版](https://github.com/easyworld/NXBoot/releases) · [自建下载源](self-hosting.md)
 
 ## 安装与升级
 
@@ -17,7 +17,7 @@
 
 上述相对路径均从 SD 卡根目录开始。若新目录中两个无线文件均不存在，程序可在首次使用无线功能时成对复制旧 `hwtest/` 目录中的有效文件。若只找到一个文件，先检查两份文件的来源和完整性。旧文件仍保留在原位。
 
-运行 `bootloader/payloads/NXBoot.bin`。较早版本使用 `WiFiDownloader.bin` 和 `nxwifi/`。切换到新入口时先安装完整 SD 包，确认可启动和恢复后再处理旧文件。在线更新 NX Boot 只更新界面，不替换启动入口。`-GUI.zip` 由在线更新程序使用，内部路径用于兼容旧客户端，请勿手动将它解压到卡根目录。
+运行 `bootloader/payloads/NXBoot.bin`。首次使用 v0.16.0 时请安装完整 SD 包。在线更新 NX Boot 只替换界面，启动入口保持不变。`-GUI.zip` 由在线更新程序使用，内含 `nxboot/gui.bin`。请勿将 GUI 包当作完整安装包。
 
 ## 选择系统
 

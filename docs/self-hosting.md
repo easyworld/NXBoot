@@ -21,8 +21,8 @@
 在个人电脑和服务器上分别安装 Git 并获取代码。以下命令均从仓库根目录执行。
 
 ```bash
-git clone https://github.com/easyworld/NXBoot-Releases.git
-cd NXBoot-Releases
+git clone https://github.com/easyworld/NXBoot.git
+cd NXBoot
 ```
 
 ## 2. 在个人电脑生成私有配置

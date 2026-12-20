@@ -42,3 +42,5 @@ jobs:
           test -s dist/bootloader/payloads/NXBoot.bin
           test -s dist/nxboot/gui.bin
           cmp database/compat.db dist/nxboot/compat.db
+      - name: Check release origins and package the SD and GUI ZIPs
+        run: python3 -B tools/package.py

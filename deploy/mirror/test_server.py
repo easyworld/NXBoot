@@ -27,7 +27,7 @@ class DownloadTest(unittest.TestCase):
         self.auth = 'Bearer ' + token
         self.digest = hashlib.sha256(token.encode()).hexdigest()
         (self.data / 'download.sha256').write_text(self.digest + '\n')
-        self.asset = 'nxboot/0.15.0/gui.zip'
+        self.asset = 'nxboot/0.16.0/gui.zip'
         self.path = '/nxboot/' + self.asset
         self.payload = bytes(range(256)) * 512
         for name in (self.asset, 'atmosphere/1.12.3/atmosphere.zip', 'hekate/6.5.6/hekate.zip',

@@ -30,7 +30,7 @@ SOURCES = {
     'github': 'https://raw.githubusercontent.com/easyworld/NXBoot-Database/main/catalog.bin',
     'jsdelivr': 'https://cdn.jsdelivr.net/gh/easyworld/NXBoot-Database@main/catalog.bin',
 }
-REPOS = ('Atmosphere-NX/Atmosphere', 'CTCaer/hekate', 'easyworld/NXBoot-Releases')
+REPOS = ('Atmosphere-NX/Atmosphere', 'CTCaer/hekate', 'easyworld/NXBoot')
 PATHS = ('atmosphere/{}/atmosphere.zip', 'hekate/{}/hekate.zip', 'nxboot/{}/gui.zip')
 NAMES = ('Atmosphere', 'Hekate')
 MAX_CATALOG = 5120

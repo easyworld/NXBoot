@@ -8,6 +8,7 @@ import unittest
 from unittest.mock import patch
 
 import client
+from test_sync import signed_fixture
 
 
 class ClientTest(unittest.TestCase):
@@ -34,17 +35,15 @@ class ClientTest(unittest.TestCase):
                 client.hostname(host)
 
     def test_check_uses_signed_file_paths_and_resumes(self):
-        fixture = Path(__file__).resolve().parent / 'fixtures/catalog-v10.bin'
-        signed = fixture.read_bytes()
-        entries = client.sync.decode(signed)['entries']
-        with tempfile.TemporaryDirectory() as base:
+        with signed_fixture() as (signed, files, _), tempfile.TemporaryDirectory() as base:
+            entries = client.sync.decode(signed)['entries']
             folder = Path(base) / 'private'
             client.generate('mirror.example.org', folder)
             replies = [b'', signed, signed[904:-64]]
-            for _ in entries:
-                replies.extend([bytes(1024), bytes(1024)])
+            for entry in entries:
+                body = files[entry['name']]
+                replies.extend([body, body[-1024:]])
             with patch.object(client, 'request', side_effect=replies) as call, \
-                    patch.object(client.sync, 'valid', return_value=True), \
                     contextlib.redirect_stdout(io.StringIO()):
                 client.check(folder / 'config.ini')
             self.assertEqual(len(call.call_args_list), 9)

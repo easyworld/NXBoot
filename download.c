@@ -197,7 +197,7 @@ static int select12(const unsigned char *p,unsigned i){
  W->version=cat32(p);W->total=cat32(p+4);
  REQUIRE(W->version&&W->total>=65536&&W->total<=ZIP_MAX&&p[295]==0);
  const char*base=i==0?"https://github.com/Atmosphere-NX/Atmosphere/releases/download/":
-  i==1?"https://github.com/CTCaer/hekate/releases/download/":"https://github.com/easyworld/NXBoot-Releases/releases/download/";
+  i==1?"https://github.com/CTCaer/hekate/releases/download/":"https://github.com/easyworld/NXBoot/releases/download/";
  REQUIRE(!memcmp(p+40,base,strlen(base)));
  for(const unsigned char *q=p+40;*q;q++)REQUIRE(*q>32&&*q<127&&*q!='#'&&*q!='\\');
  memcpy((void*)W->digest,p+8,32);
