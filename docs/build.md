@@ -32,7 +32,7 @@ dist/
 | 文件 | SHA-256 |
 | --- | --- |
 | `bootloader/payloads/NXBoot.bin` | `9a83a9a511cd158abb0f8098faf2ec234ee37147efeabb696dfbfdf742d19a4e` |
-| `nxboot/gui.bin` | `8bde609efc5c661972b119a3728cf1fabf0539338b741a7c29b08710310f43c4` |
+| `nxboot/gui.bin` | `717d7593e561d644145108d9407bfc5a58015ee6f4377024cb8f49ff7ad7850a` |
 
 如需还原特定测试版，请在相应 Release 的附件中选择 `NXBoot-<版本>-source.tar.gz`。v0.10.0 至 v0.15.0 的原始标签只包含当时的发布说明及许可证，GitHub 自动打包的标签源码不含完整构建文件。
 

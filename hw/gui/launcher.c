@@ -157,10 +157,13 @@ static void enumerate9(void){
  }
  f_closedir(&d);
  for(unsigned i=0;i<nt;i++)for(unsigned k=i+1;k<nt;k++){
+  if(strcmp(targets[i].path,targets[k].path)>0){Target tmp=targets[k];targets[k]=targets[i];targets[i]=tmp;}
+ }
+ /* Swaps during sorting can skip a pair. Check every pair after sorting. */
+ for(unsigned i=0;i<nt;i++)for(unsigned k=i+1;k<nt;k++){
   if(targets[i].base&&targets[i].base==targets[k].base){
    memset(&targets[i].hos,0,sizeof(Hos15));memset(&targets[k].hos,0,sizeof(Hos15));
   }
-  if(strcmp(targets[i].path,targets[k].path)>0){Target tmp=targets[k];targets[k]=targets[i];targets[i]=tmp;}
  }
 }
 static int unique9(link_t*list,const char*id){

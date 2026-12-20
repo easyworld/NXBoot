@@ -112,11 +112,14 @@ typedef struct {DIR* d;} MockDir;
 static int f_opendir(DIR* d,const char*p){
  assert(!strcmp(p,"emuMMC"));d->d=opendir(p);return d->d?FR_OK:FR_NO_PATH;
 }
+static const char **forced_order;
 static int f_readdir(DIR* d,FILINFO* info){
- struct dirent*e=readdir(d->d);
- if(!e){info->fname[0]=0;return FR_OK;}
- assert(strlen(e->d_name)<sizeof info->fname);
- strcpy(info->fname,e->d_name);
+ const char*name;
+ if(forced_order)name=*forced_order++;
+ else {struct dirent*e=readdir(d->d);name=e?e->d_name:NULL;}
+ if(!name){info->fname[0]=0;return FR_OK;}
+ assert(strlen(name)<sizeof info->fname);
+ strcpy(info->fname,name);
  char path[320];snprintf(path,sizeof path,"emuMMC/%s",info->fname);
  return f_stat(path,info);
 }
@@ -311,6 +314,13 @@ static void duplicates(void){
  assert(!mkdir("emuMMC/RAW3",0700));
  assert(!link("emuMMC/RAW1/raw_based","emuMMC/RAW3/raw_based"));
  enumerate9();
+ unknown(&find_target("emuMMC/RAW1")->hos);
+ unknown(&find_target("emuMMC/RAW3")->hos);
+ check(&find_target("emuMMC/RAW2")->hos,HOS_ESTIMATE,V(23,0,0),V(23,0,1));
+ /* Expose the previously order-dependent missed pair during sorting. */
+ const char *order[]={"RAW2","RAW3","RAW1",NULL};
+ forced_order=order;enumerate9();forced_order=NULL;
+ assert(nt==3);
  unknown(&find_target("emuMMC/RAW1")->hos);
  unknown(&find_target("emuMMC/RAW3")->hos);
  check(&find_target("emuMMC/RAW2")->hos,HOS_ESTIMATE,V(23,0,0),V(23,0,1));
