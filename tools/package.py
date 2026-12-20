@@ -35,7 +35,9 @@ def package(suffix, names):
             data = (DIST / name).read_bytes()
             if not data:
                 raise ValueError('Empty build artifact: ' + name)
-            archive.writestr(ZipInfo(name), data, compress_type=ZIP_DEFLATED, compresslevel=6)
+            info = ZipInfo(name)
+            info.create_system = 0  # FAT, independent of the build host
+            archive.writestr(info, data, compress_type=ZIP_DEFLATED, compresslevel=6)
     with ZipFile(dest) as archive:
         if archive.namelist() != names or archive.testzip():
             raise ValueError('Invalid release ZIP')

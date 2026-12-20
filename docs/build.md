@@ -33,6 +33,10 @@ dist/
 | --- | --- |
 | `bootloader/payloads/NXBoot.bin` | `9a83a9a511cd158abb0f8098faf2ec234ee37147efeabb696dfbfdf742d19a4e` |
 | `nxboot/gui.bin` | `717d7593e561d644145108d9407bfc5a58015ee6f4377024cb8f49ff7ad7850a` |
+| `NXBoot-0.16.0-SD.zip` | `b4801292eee8a8bc019ca6119bc6da684cf0076d9d9caeeafb244d877002566a` |
+| `NXBoot-0.16.0-GUI.zip` | `0b8530c69ef037b89c79d5916a558cf124b5677ed0223859f9809b21e5badc45` |
+
+主分支打包脚本统一使用 FAT 标记。直接运行 v0.16.0 标签中的打包脚本时，ZIP 的创建系统字段取决于运行平台，跨平台比对时请校验解压后的文件。
 
 如需还原特定测试版，请在相应 Release 的附件中选择 `NXBoot-<版本>-source.tar.gz`。v0.10.0 至 v0.15.0 的原始标签只包含当时的发布说明及许可证，GitHub 自动打包的标签源码不含完整构建文件。
 
