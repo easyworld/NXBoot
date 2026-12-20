@@ -176,12 +176,12 @@ static const char*apply7(const u8*z,u32 len,u32 version,u32 required){
 #elif defined(HK9)
    if(size<0x120||size>0x2ff00||memcmp(scratch+0x118,"ICTC",4))return "Bad Hekate header";
    for(int k=0;k<3;k++)if(scratch[0x11c+k]!=(u8)('0'+((version>>(24-8*k))&255)))return "Hekate version mismatch";
-   if(!install_ok9(1,version,0))return "Unknown or unsupported Hekate build";
+   if(!install_ok9(1,version,0))return "Hekate 兼容性待确认，请先检查更新。";
 #else
    if(size<64||rd(scratch+4)>size-32)return "Bad package3";
    const u8*f=scratch+rd(scratch+4);
    if(memcmp(f,"FSS0",4)||rd(f+4)!=size||(rd(f+24)&0xffffff00)!=version)return "package3 version mismatch";
-   if(!install_ok9(0,version,rd(f+20)))return "Unknown or unsupported AMS build";
+   if(!install_ok9(0,version,rd(f+20)))return "大气层兼容性待确认，请先检查更新。";
    if(rd(f+20)<required)return "HOS exceeds package3 support";
   #endif
   }
@@ -219,9 +219,9 @@ static const char*apply7(const u8*z,u32 len,u32 version,u32 required){
  if(state7(DONE,NULL)==1&&f_unlink(DONE)!=FR_OK)goto undo;
  if(f_rename(ACTIVE,DONE)!=FR_OK)goto undo;
 #ifdef SELF10
- return "Installed. Restart NX Boot.";
+ return "更新完成，请重启。";
 #else
- return "Installed. Close to refresh.";
+ return "安装完成，请重启。";
 #endif
 undo:
  SHOW("Installation failed. Restoring the backup.");

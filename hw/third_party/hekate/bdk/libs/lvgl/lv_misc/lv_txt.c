@@ -709,6 +709,11 @@ static uint32_t lv_txt_ascii_next(const char * txt, uint32_t * i)
 {
     if(i == NULL) return txt[1];    /*Get the next char */
 
+    const uint8_t *u=(const uint8_t*)txt+*i;
+    if(u[0]>=0xe3&&u[0]<=0xef&&(u[1]&0xc0)==0x80&&(u[2]&0xc0)==0x80){
+        uint32_t ch=((u[0]&15)<<12)|((u[1]&63)<<6)|(u[2]&63);
+        if(ch<0xd800 || ch>=0xe000){*i+=3;return ch;}
+    }
     uint8_t letter = txt[*i] ;
     (*i)++;
     return letter;
@@ -724,6 +729,11 @@ static uint32_t lv_txt_ascii_prev(const char * txt, uint32_t * i)
 {
     if(i == NULL) return *(txt - 1);   /*Get the prev. char */
 
+    if(*i>=3){
+        uint32_t j=*i-3;
+        uint32_t ch=lv_txt_ascii_next(txt,&j);
+        if(j==*i){*i-=3;return ch;}
+    }
     (*i)--;
     uint8_t letter = txt[*i] ;
 

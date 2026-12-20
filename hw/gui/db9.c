@@ -36,15 +36,15 @@ void db_load9(void){
  }
 }
 const char*db_install9(const unsigned char*b,unsigned n){
- if(!verify9(b,n))return "Invalid signed database. Kept previous rules.";
+ if(!verify9(b,n))return "验证失败，保留之前的规则。";
  db_load9();
- if(get9(b+4)<=revision9())return "No newer signed database.";
+ if(get9(b+4)<=revision9())return "检查完成，兼容性数据已是最新。返回查看软件版本。";
  int i=source9==1?2:1;
  FIL f;UINT put=0;
  if(f_open(&f,paths9[i],FA_WRITE|FA_CREATE_ALWAYS)!=FR_OK)return "Database write unavailable";
  int ok=f_write(&f,b,n,&put)==FR_OK&&put==n;
  if(f_close(&f)!=FR_OK||!ok||disk9(paths9[i])!=n||memcmp(b,candidate9,n))return "Database readback error";
- db_load9();return "Signed rules updated. Back to refresh.";
+ db_load9();return "已更新兼容性数据。返回查看软件版本。";
 }
 unsigned range9(const unsigned char*date,unsigned *hi){
  for(unsigned i=0;i<get9(active9+8);i++){

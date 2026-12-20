@@ -634,6 +634,8 @@ void gui_fonts_init(void)
 {
     lv_font_add(&gui_icons_30, &gui_font_30);
     lv_font_add(&gui_icons_20, &gui_font_20);
+    extern void nx_cjk_init(void);
+    nx_cjk_init();
 }
 
 /* ---- entry --------------------------------------------------------------- */

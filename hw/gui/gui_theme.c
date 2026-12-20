@@ -910,7 +910,7 @@ static void _bar_update(void *unused)
                  curr >= 0 ? GUI_HEX_OK " +" : GUI_HEX_FAIL " ", curr / 1000,
                  volt < 3200 ? "#FF8000 " : "", volt,
                  volt < 3200 ? "  " ICON_WARN "#" : "");
-        lv_label_set_text(s_bar_more, more);
+        lv_label_set_text(s_bar_more, "");
     }
     lv_label_set_text(s_bar_batt, buf);
     lv_obj_align(s_bar_batt, NULL, LV_ALIGN_IN_RIGHT_MID, -GUI_MARGIN, 0);
@@ -927,22 +927,7 @@ void gui_statusbar_init(void)
     lv_obj_align(s_bar, NULL, LV_ALIGN_IN_BOTTOM_LEFT, 0, 0);
     lv_obj_set_click(s_bar, false);
 
-    const char *left = NULL;
-    char buf[64];
-    if (s_name[0]) {
-        s_printf(buf, "#" GUI_HEX_ACCENT " " ICON_ID "#  %s", s_name);
-        left = buf;
-    } else if (s_serial == SERIAL_NO_KEYS) {
-        left = "#" GUI_HEX_WARN " " ICON_WARN "  No prod.keys on the SD card#";
-    } else if (s_serial == SERIAL_KEYS_UNREAD) {
-        left = "#" GUI_HEX_WARN " " ICON_WARN "  prod.keys could not be read#";
-    } else if (s_serial == SERIAL_BAD_KEYS) {
-        left = "#" GUI_HEX_WARN " " ICON_WARN "  prod.keys is not this console's#";
-    } else if (s_serial == SERIAL_NO_PRODINFO) {
-        left = "#" GUI_HEX_WARN " " ICON_WARN "  PRODINFO could not be read#";
-    } else if (s_serial == SERIAL_NO_SERIAL) {
-        left = "#" GUI_HEX_WARN " " ICON_WARN "  No serial in PRODINFO#";
-    }
+    const char *left = "轻触选择     /     音量键切换     /     电源键确认";
     if (left) {
         lv_obj_t *l = gui_label(s_bar, &gui_font_20, GUI_COL_TEXT, left);
         lv_obj_align(l, NULL, LV_ALIGN_IN_LEFT_MID, GUI_MARGIN, 0);

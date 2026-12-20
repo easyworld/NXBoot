@@ -98,8 +98,10 @@ static bool _log_drop(void)
     return true;
 }
 
+extern int expert11;
 static void _log(const char *col_hex, const char *icon, const char *text)
 {
+    if(!expert11 && (!col_hex || strcmp(col_hex,GUI_HEX_FAIL)))return;
     char line[192];
     if (col_hex)
         s_printf(line, "#%s %s#  %s\n", col_hex, icon, text);
@@ -239,20 +241,20 @@ static const char *KB_LOWER[] = {
     "q","w","e","r","t","y","u","i","o","p","\n",
     "a","s","d","f","g","h","j","k","l","Del","\n",
     "ABC","z","x","c","v","b","n","m",".","-","\n",
-    "#+=","\204Space","\202Cancel","\203Connect","" };
+    "#+=","\204Space","\202取消","\203连接","" };
 static const char *KB_UPPER[] = {
     "1","2","3","4","5","6","7","8","9","0","\n",
     "Q","W","E","R","T","Y","U","I","O","P","\n",
     "A","S","D","F","G","H","J","K","L","Del","\n",
     "abc","Z","X","C","V","B","N","M","_","+","\n",
-    "#+=","\204Space","\202Cancel","\203Connect","" };
+    "#+=","\204Space","\202取消","\203连接","" };
 /* The corner key is the way back, where "#+=" is on the letter maps. */
 static const char *KB_SYM[] = {
     "!","@","#","$","%","^","&","*","(",")","\n",
     "-","_","=","+","[","]","{","}",";",":","\n",
     "'","\"",",",".","<",">","/","?","~","`","\n",
     "ABC","\\","|","Del","\n",
-    "abc","\204Space","\202Cancel","\203Connect","" };
+    "abc","\204Space","\202取消","\203连接","" };
 
 /* The card the keypad sits on: the screen's width less the margins, tall
  * enough for a title, the one line being typed and five key rows, and
@@ -329,11 +331,11 @@ static void _pw_select(lv_obj_t *kb, bool corner)
 
 static lv_res_t _pw_key(lv_obj_t *kb, const char *txt)
 {
-    if (!strcmp(txt, "Cancel")) {
+    if (!strcmp(txt, "取消")) {
         _pw_close();
         return LV_RES_INV;
     }
-    if (!strcmp(txt, "Connect")) {
+    if (!strcmp(txt, "连接")) {
         const char *t = lv_ta_get_text(s_pw_ta);
         u32 n = strlen(t);
         if (n > sizeof(s_pick_psk) - 1)
@@ -393,7 +395,7 @@ static void _pw_open(lv_obj_t *row, u32 r)
 
     char name[40], line[80];
     _sanitize(name, (const char *)b->ssid, b->ssid_len);
-    s_printf(line, "Passphrase for %s", name[0] ? name : "(hidden)");
+    s_printf(line, "请输入密码    %s", name[0] ? name : "(hidden)");
     lv_obj_t *t = gui_label(card, &gui_font_30, GUI_COL_TEXT, line);
     lv_obj_set_pos(t, PW_PAD, PW_PAD);
 
@@ -470,6 +472,7 @@ static void _show_results(void)
                  col, b->rssi, b->channel, (b->flags & 2) ? "5" : "2.4",
                  b->bssid[0], b->bssid[1], b->bssid[2],
                  b->bssid[3], b->bssid[4], b->bssid[5]);
+        if(!expert11)s_printf(buf,"%s GHz     信号%s",(b->flags&2)?"5":"2.4",b->rssi>=-60?"强":b->rssi>=-75?"一般":"弱");
         lv_label_set_text(s_row_sub[r], buf);
         gui_hide(s_row[r], false);
         char raw[200];
@@ -575,12 +578,12 @@ static void _show_console(void)
 enum { CX_PEND, CX_RUN, CX_DONE, CX_FAIL, CX_SKIP };
 
 static const char *CX_NAME[CX_N] = {
-    "Starting the chip",
-    "Associating",
-    "Key handshake",
-    "Getting an address",
-    "NTP time sync",
-    "HTTPS + SHA256",
+    "开启无线网络",
+    "连接网络",
+    "验证密码",
+    "获取网络地址",
+    "同步时间",
+    "下载并验证",
 };
 
 /* How far the run got, as a stage each. A stage is running when the one
@@ -595,6 +598,7 @@ extern int cache10(const unsigned char*,unsigned);
 extern const char *db_install9(const u8*,unsigned);
 extern const char *hk_apply(const u8*,u32,u32,u32);
 extern void component_page9(void);
+extern void wifi_back11(void);
 extern const char *nx_apply(const u8*,u32,u32,u32);
 #define CP_PATH (component9==3?"nxwifi/self10.part":component9?"nxwifi/hekate9.part":"nxwifi/stable7.part")
 #define CP_TOTAL W->total
@@ -687,7 +691,7 @@ static const char *save_zip(void){
 verified:
     cp_clear();
 
-    return nx_install?(component9==3?self_apply:component9?hk_apply:nx_apply)(data,W->total,v,nx_required):"ZIP saved in nxwifi";
+    return nx_install?(component9==3?self_apply:component9?hk_apply:nx_apply)(data,W->total,v,nx_required):"已保存到 nxwifi";
 }
 
 
@@ -855,7 +859,7 @@ static void _cx_update(void)
         _cx_detail(i, det);
         s_printf(out, "#%s %s#", st == CX_FAIL ? GUI_HEX_FAIL : GUI_HEX_HINT,
                  det);
-        lv_label_set_text(s_cx_detail[i], det[0] ? out : "");
+        lv_label_set_text(s_cx_detail[i], det[0]&&(expert11||st==CX_FAIL) ? out : "");
     }
 
 
@@ -868,15 +872,15 @@ static void _cx_update(void)
     lv_label_set_text(s_cx_pct, buf);
 
     if(!over && reached>=5){
-        const char *status=W->release==1?(component9==2?"Checking signed rules":"Checking signed catalog"):cp_error?"RAM only":W->restart?"HTTP 200: full stream":W->resumed?"HTTP 206: resumed":"Downloading";
+        const char *status=W->release==1?(component9==2?"检查版本":"检查更新"):cp_error?"RAM only":W->restart?"HTTP 200: full stream":W->resumed?"HTTP 206: resumed":"正在下载";
         s_printf(buf,"GitHub    %d KiB/s    %s",W->speed,status);
         if(W->retries){char retry[32];s_printf(retry,"    Retry %d/4",W->retries);strcat(buf,retry);}
         lv_label_set_text(s_cx_note,buf);
     }
     if (over) {
-        if(component9==2)s_printf(buf,"%s",saved?saved:"Database unavailable. Previous rules retained.");
-        else if(W->release==4)s_printf(buf,"Signed release unavailable. HTTP %d TLS %04X",W->http,W->tls_error);
-        else if(W->release==5)s_printf(buf,"Installed version is current or newer. No changes.");
+        if(component9==2)s_printf(buf,"%s",saved?saved:"联网检查失败，已保留之前的规则。");
+        else if(W->release==4)s_printf(buf,"获取更新失败。 HTTP %d TLS %04X",W->http,W->tls_error);
+        else if(W->release==5)s_printf(buf,"已是最新版本。");
         else if(W->invalid)s_printf(buf,"Data mismatch. Reconnect for a clean download.");
         else if(W->errline && W->phase==3){
             rtc_time_t rt;
@@ -894,8 +898,12 @@ static void _cx_update(void)
         else
             s_printf(buf, "#" GUI_HEX_FAIL " Stopped at %s.#",
                      _step_name(W->step));
+        if(!expert11&&W->result!=WIFI_OK&&W->release!=5){
+          if(reached<3)strcpy(buf,"连接失败，请检查 Wi-Fi 密码或重试。");
+          else strcpy(buf,"连接中断，请检查网络后重试。");
+        }
         lv_label_set_text(s_cx_note, buf);
-        lv_label_set_text(lv_obj_get_child(s_cx_done,NULL),ICON_LEFT " Back");
+        lv_label_set_text(lv_obj_get_child(s_cx_done,NULL),ICON_LEFT " 返回");
         lv_obj_align(s_cx_done,NULL,LV_ALIGN_IN_BOTTOM_RIGHT,-CX_PAD,-CX_PAD);
     }
 }
@@ -917,10 +925,10 @@ static lv_res_t _act_off(lv_obj_t *btn);
 static lv_res_t _cx_act_done(lv_obj_t *btn)
 {
     if(s_running){
-        lv_label_set_text(s_cx_note,"Stopping Wi-Fi and saving the checkpoint...");
+        lv_label_set_text(s_cx_note,"正在停止并保存进度...");
         gui_refresh_now();
         _act_off(btn);
-    }else _cx_close();
+    }else if(!expert11 && (saved||W->release==5)){gui_back();}else _cx_close();
     return LV_RES_INV;
 }
 
@@ -935,7 +943,7 @@ static void _cx_open(const char *ssid, bool psk)
     s_cx_card = gui_panel(s_cx_bg, CX_X, CX_Y-GUI_BAR_H, CX_W, CX_H);
 
     char line[80];
-    s_printf(line, "%s | %s",s_fw.source,ssid && ssid[0] ? ssid : "(hidden)");
+    s_printf(line, "%s | %s",expert11?s_fw.source:"Wi-Fi",ssid && ssid[0] ? ssid : "(hidden)");
     lv_obj_t *t = gui_label(s_cx_card, &gui_font_30, GUI_COL_TEXT, line);
     lv_obj_set_pos(t, CX_PAD, CX_PAD);
 
@@ -949,7 +957,7 @@ static void _cx_open(const char *ssid, bool psk)
     lv_obj_align(s_cx_pct, s_cx_bar, LV_ALIGN_OUT_RIGHT_MID, 24, 0);
 
     s_cx_note = gui_hint(s_cx_card, CX_W - 2 * CX_PAD,
-                         "Time sync: up to 8 seconds. Download + retries: up to 10 minutes.");
+                         "正在连接，请稍候。");
     lv_obj_set_pos(s_cx_note, CX_PAD, CX_PAD + 100);
 
     for (u32 i = 0; i < CX_N; i++) {
@@ -960,7 +968,7 @@ static void _cx_open(const char *ssid, bool psk)
                        CX_ROW0 + (lv_coord_t)i * CX_ROW_H + 5);
     }
 
-    s_cx_done = gui_button(s_cx_card, ICON_CLOSE " Stop", _cx_act_done);
+    s_cx_done = gui_button(s_cx_card, ICON_CLOSE " 停止", _cx_act_done);
     lv_obj_align(s_cx_done, NULL, LV_ALIGN_IN_BOTTOM_RIGHT, -CX_PAD, -CX_PAD);
     lv_group_focus_obj(s_cx_done);
 
@@ -1021,8 +1029,8 @@ static void _finish(void)
     if (W->result == WIFI_OK) {
         if (W->join_req) {
             lv_label_set_text(s_title, W->link_up
-                ? "#" GUI_HEX_OK " " ICON_WIFI "#  Connected"
-                : "#" GUI_HEX_FAIL " " ICON_WIFI "#  Not connected");
+                ? "#" GUI_HEX_OK " " ICON_WIFI "#  已连接"
+                : "#" GUI_HEX_FAIL " " ICON_WIFI "#  未连接");
         } else {
             s_printf(line, "%s | %d networks", s_fw.source,W->nbss);
             _log(GUI_HEX_OK, ICON_OK, line);
@@ -1030,14 +1038,19 @@ static void _finish(void)
                 line);
             _show_results();
         }
-        _show_info();
+        if(expert11)_show_info();
+        else if(!W->join_req){
+          s_printf(line,"找到 %d 个网络",W->nbss);
+          lv_label_set_text(s_title,line);
+          lv_label_set_text(s_log,"选择右侧的网络并输入密码。\n\n连接后会自动检查版本。");
+        }
         if (W->why[0])
             _log(GUI_HEX_WARN, ICON_WARN, (const char *)W->why);
     } else {
         s_printf(line, "stopped: %s", _step_name(W->step));
         _log(GUI_HEX_FAIL, ICON_FAIL, line);
         _log(GUI_HEX_FAIL, ICON_FAIL, (const char *)W->why);
-        lv_label_set_text(s_title, "#" GUI_HEX_FAIL " " ICON_WIFI "#  No scan");
+        lv_label_set_text(s_title, "#" GUI_HEX_FAIL " " ICON_WIFI "#  搜索失败");
         /* A handshake that stopped: what the rings carried, for whoever is
          * debugging it. The console only - the step column is too narrow. */
         if (W->sw_sup) {
@@ -1071,7 +1084,7 @@ static void _finish(void)
         lv_obj_set_hidden(s_cx_done,true);
         gui_win_close_hide(true);
         gui_hide(s_off,true);
-        lv_label_set_text(s_cx_note,"Verifying SD files. Keep power connected.");
+        lv_label_set_text(s_cx_note,"正在验证文件，请勿断电。");
         gui_refresh_now();
         saved=accepted10?save_zip():"Catalog cache failed. No installation.";
         gui_win_close_hide(false);
@@ -1082,7 +1095,7 @@ static void _finish(void)
         lv_group_focus_freeze(gui_group(),true);
         if(nx_install){
             nx_install=0;
-            lv_label_set_text(s_log,"Install session ended. Close to refresh versions. Further connections download only.");
+            lv_label_set_text(s_log,"操作已结束。请返回查看版本。");
         }
     }
     _cx_update();
@@ -1123,7 +1136,7 @@ static void _tick(void *param)
         _log(GUI_HEX_FAIL, ICON_FAIL, line);
         s_printf(line, "ESR %08X FAR %08X", mb->exc_esr, mb->exc_far);
         _log(GUI_HEX_FAIL, ICON_FAIL, line);
-        lv_label_set_text(s_title, "#" GUI_HEX_FAIL " " ICON_WIFI "#  No scan");
+        lv_label_set_text(s_title, "#" GUI_HEX_FAIL " " ICON_WIFI "#  搜索失败");
         _abort_card("CPU0 fault. Back to retry.");
         return;
     }
@@ -1134,7 +1147,7 @@ static void _tick(void *param)
             s_printf(line, "bring-up stalled, stage %d",
                      mb->stage);
         _log(GUI_HEX_FAIL, ICON_FAIL, line);
-        lv_label_set_text(s_title, "#" GUI_HEX_FAIL " " ICON_WIFI "#  No scan");
+        lv_label_set_text(s_title, "#" GUI_HEX_FAIL " " ICON_WIFI "#  搜索失败");
         _abort_card("Wi-Fi timeout. Back to retry.");
     }
 }
@@ -1146,10 +1159,10 @@ static void _run(void)
     char why[128];
     _cx_close();
     s_logbuf[0] = 0;
-    lv_label_set_text(s_log, "");
+    lv_label_set_text(s_log,expert11?"":"正在搜索附近的无线网络，请稍候。");
     _info_set("");
     lv_label_set_text(s_title,
-        "#" GUI_HEX_ACCENT " " ICON_WIFI "#  Scanning...");
+        "#" GUI_HEX_ACCENT " " ICON_WIFI "#  正在搜索...");
     gui_hide(s_btn, true);
     gui_refresh_now();
 
@@ -1166,9 +1179,9 @@ static void _run(void)
             _log(GUI_HEX_FAIL, ICON_FAIL, why);
             lv_label_set_text(s_title, "#" GUI_HEX_FAIL " " ICON_WIFI "#  No firmware");
             gui_hide(s_btn, false);
-            if(r==-2){
-                if(gui_lockpick_found())gui_lockpick();
-                else _log(GUI_HEX_WARN,ICON_WARN,"Local key tool not found");
+            if(!expert11){
+                lv_label_set_text(s_title,"无线网络不可用");
+                lv_label_set_text(s_log,"无法加载无线固件。请检查 SD 卡上的无线固件文件。");
             }
             return;
         }
@@ -1229,7 +1242,7 @@ static void _run(void)
     /* A join gets the card over the list; a scan redraws the list. */
     if (W->join_req) {
         lv_label_set_text(s_title,
-            "#" GUI_HEX_ACCENT " " ICON_WIFI "#  Connecting...");
+            "#" GUI_HEX_ACCENT " " ICON_WIFI "#  正在连接...");
         _cx_open((const char *)W->join_ssid, W->join_psk[0] != 0);
     } else {
         for (u32 r = 0; r < ROWS_MAX; r++)
@@ -1251,7 +1264,7 @@ static void _run(void)
     _off_sync();
     if (err) {
         _log(GUI_HEX_FAIL, ICON_FAIL, err);
-        lv_label_set_text(s_title, "#" GUI_HEX_FAIL " " ICON_WIFI "#  No scan");
+        lv_label_set_text(s_title, "#" GUI_HEX_FAIL " " ICON_WIFI "#  搜索失败");
         _abort_card(err);
         return;
     }
@@ -1306,24 +1319,24 @@ static void _leave(void)
 
 void gui_wifi_scan(void)
 {
-    lv_obj_t *win = gui_win_new(component9==2?ICON_WIFI " Compatibility rules":nx_install?(component9==3?ICON_WIFI " Install NX Boot":component9?ICON_WIFI " Install Hekate":ICON_WIFI " Install Atmosphere"):ICON_WIFI " Download ZIP");
-    gui_set_back(component9==2?gui_updates:component_page9);
+    lv_obj_t *win = gui_named_window(component9==2?ICON_WIFI " 检查更新":nx_install?(component9==3?ICON_WIFI " 更新 NX Boot":component9?ICON_WIFI " 更新 Hekate":ICON_WIFI " 更新 Atmosphere"):ICON_WIFI " 下载文件",ICON_LEFT " 返回");
+    gui_set_back(wifi_back11);
     gui_on_leave(_leave);
-    s_btn = gui_win_btn(win, ICON_REFRESH " Scan", _act_scan);
-    s_off = gui_win_btn(win, ICON_POWER " Radio Off", _act_off);
+    s_btn = gui_win_btn(win, ICON_REFRESH " 搜索网络", _act_scan);
+    s_off = gui_win_btn(win, ICON_POWER " 断开", _act_off);
     _off_sync();                /* nothing is running yet */
 
     s_logbuf[0] = 0;        /* the last visit's steps are not this one's */
-    lv_obj_t *t = gui_label(win, &gui_font_30, GUI_COL_TEXT, "GitHub");
+    lv_obj_t *t = gui_label(win, &gui_font_30, GUI_COL_TEXT, "连接 Wi-Fi");
     lv_obj_set_pos(t, GUI_MARGIN, GUI_TOP + 4);
     s_log = gui_hint(win, GUI_COL1_W, "");
     lv_obj_set_pos(s_log, GUI_MARGIN, LIST_Y);
     lv_label_set_text(s_log,
-        component9==2?"Connect to check for signed rules. The previous database stays available offline.":nx_install?"Connect to WPA2 to check the latest release and install it. Keep power connected.":"Connect to WPA2 to save the signed release ZIP in SD:/nxwifi.");
+        component9==2?"点击右上角的搜索网络。\n\n连接 Wi-Fi 后会检查所有版本，自动更新兼容性数据。":nx_install?"请搜索并连接 Wi-Fi。\n\n连接成功后将自动安装，请勿断电。":"搜索并连接 Wi-Fi 后保存到 SD:/nxwifi。");
     gui_divider(win, GUI_DIVIDER_X, GUI_TOP, GUI_CONTENT_H);
 
     s_title = gui_label(win, &gui_font_30, GUI_COL_TEXT,
-                        "#" GUI_HEX_ACCENT " " ICON_WIFI "#  Networks");
+                        "#" GUI_HEX_ACCENT " " ICON_WIFI "#  无线网络");
     lv_obj_set_pos(s_title, GUI_COL2_X, GUI_TOP + 4);
     /* Wrapped: the firmware's version string is long and free-form. */
     s_info = gui_label_wrap(win, &gui_font_mono, GUI_COL_HINT, GUI_COL2_W, "");
@@ -1349,6 +1362,12 @@ void gui_wifi_scan(void)
     }
     s_running = false;
     s_task = NULL;
+    if(!expert11){
+        FILINFO fi;
+        if(s_fw_ok||(g_sd_ok&&!sd_mount()&&
+             f_stat("hwtest/wlan_fw.bin",&fi)==FR_OK&&fi.fsize&&
+             f_stat("hwtest/wlan_nvram.txt",&fi)==FR_OK&&fi.fsize))_act_scan(s_btn);
+    }
 }
 
 void status7(const char*t){lv_label_set_text(s_cx_note,t);gui_refresh_now();}
