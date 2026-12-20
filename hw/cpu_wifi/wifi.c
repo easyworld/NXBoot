@@ -935,7 +935,8 @@ static void handshake_rx(const u8 *f, u32 len)
         memcpy(s_hs.replay, k + 5, 8);
         memcpy(s_hs.snonce,W->nonce,32);
         u8 pmk[32];
-        wpa_pmk((const char *)W->join_psk, slen((const char *)W->join_psk),
+        if(W->use_saved13)memcpy(pmk,(const void*)W->saved_psk13,sizeof pmk);
+        else wpa_pmk((const char *)W->join_psk, slen((const char *)W->join_psk),
                 (const u8 *)W->join_ssid, slen((const char *)W->join_ssid), pmk);
         wpa_ptk(pmk, s_hs.bssid, (const u8 *)W->mac, s_hs.anonce, s_hs.snonce,
                 s_hs.ptk);
@@ -1723,7 +1724,7 @@ join:
         u32 nl = slen(W->join_ssid);
         if (nl > 32)
             nl = 32;
-        bool psk = W->join_psk[0] != 0;
+        bool psk = W->use_saved13 || W->join_psk[0] != 0;
         bool sw_sup = false;
         W->rx_frames = W->rx_eapol = W->tx_eapol = 0;
         u32 pl = slen(W->join_psk);
@@ -1740,9 +1741,14 @@ join:
             /* wsec_pmk_t: length, flags, then the passphrase itself. */
             u8 pmk[68];
             memset(pmk, 0, sizeof(pmk));
-            put16(pmk, (u16)pl);
-            put16(pmk + 2, WSEC_PASSPHRASE);
-            memcpy(pmk + 4, (const void *)W->join_psk, pl);
+            if(W->use_saved13){
+                put16(pmk,32);
+                memcpy(pmk+4,(const void*)W->saved_psk13,32);
+            }else{
+                put16(pmk, (u16)pl);
+                put16(pmk + 2, WSEC_PASSPHRASE);
+                memcpy(pmk + 4, (const void *)W->join_psk, pl);
+            }
             r = ioctl(C_SET_WSEC_PMK, pmk, sizeof(pmk));
             W->join_rc[3] = r;
             /* Unsupported: no supplicant in this firmware (Nintendo's has

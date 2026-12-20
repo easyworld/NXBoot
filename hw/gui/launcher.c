@@ -4,7 +4,9 @@
 #include <storage/sd.h>
 #include <storage/emmc.h>
 #include <utils/util.h>
+#include <strings.h>
 extern void gui_launcher(void);
+extern void gui_network13(void);
 unsigned nx_install,nx_required,nx_installed;
 extern int nx_recover(int);
 static int recovery,question;
@@ -16,7 +18,7 @@ unsigned component9;
 extern int self_recover(int);
 extern unsigned latest10(unsigned);
 extern void load10(void);
-#define SELFVER 0x000c0000u
+#define SELFVER 0x000d0000u
 static unsigned on_sd12=SELFVER;
 void self_version12(unsigned v){on_sd12=v;}
 extern void db_load9(void);
@@ -28,7 +30,7 @@ static const char *hk[]={"bootloader/update.bin","bootloader/payloads/hekate.bin
 static lv_obj_t *msg,*actions[5];
 static char extras[32][96],picked[5][48];
 static unsigned nextra,pos,slot[5],pending,limit,ams;
-static const char *block[5];
+static unsigned config13;
 static unsigned get32le(const u8*b){return b[0]|b[1]<<8|b[2]<<16|(u32)b[3]<<24;}
 static int read_at(const char*path,u32 off,void*b,u32 len){
  FIL f;UINT n=0;
@@ -134,11 +136,13 @@ static int unique9(link_t*list,const char*id){
 }
 static void entries(void){
  LIST_INIT(list);
+ config13=0;
  if(ini_parse(&list,"bootloader/hekate_ipl.ini",false))return;
+ config13=1;
  unsigned i=0;
  LIST_FOREACH_ENTRY(ini_sec_t,sec,&list,link){
   if(sec->type!=INI_CHOICE)continue;
-  if(!i){if(strcmp(sec->name,"config"))break;i++;continue;}
+  if(!i){if(strcmp(sec->name,"config"))break;config13=2;i++;continue;}
   if(i>255||!strcmp(sec->name,"config"))break;
   int stock=0,sys=0,emu=0,pkg=0,bad=0;unsigned flags=0;
   const char*path=NULL,*id=NULL;
@@ -152,7 +156,7 @@ static void entries(void){
    if(!strcmp(k,"id")){if(id)bad=1;id=v;}
    if(!strcmp(k,"emupath")){if(path)bad=1;path=v;}
    if(!strcmp(k,"pkg3")||!strcmp(k,"fss0")){
-    if(strcmp(v,"atmosphere/package3")&&strcmp(v,"/atmosphere/package3"))bad=1;
+    if(strcasecmp(v,"atmosphere/package3")&&strcasecmp(v,"/atmosphere/package3"))bad=1;
     pkg++;
    }
    if(!strcmp(k,"payload")||!strcmp(k,"l4t")||!strcmp(k,"boot_prefixes"))bad=1;
@@ -163,7 +167,7 @@ static void entries(void){
    if(emu&&(!id||(safe9(id)&&strlen(id)<8&&unique9(&list,id)))){
     for(unsigned j=0;j<nt;j++){
      Target*t=&targets[j];
-     if(path&&strcmp(path,t->path))continue;
+     if(path&&strcasecmp(path,t->path))continue;
      if(t->index&&(!path||t->exact))continue;
      t->index=i;t->exact=path!=NULL;strcpy(t->label,sec->name);strcpy(t->id,id?id:"");
     }
@@ -224,8 +228,8 @@ static void scan_extra(void){
  while(nextra<32&&f_readdir(&dir,&fi)==FR_OK&&fi.fname[0]){
   unsigned n=strlen(fi.fname);
   if(n<5||n>=80||fi.fattrib&AM_DIR||fi.fsize<256||fi.fsize>0x2ff00)continue;
-  if(strcmp(fi.fname+n-4,".bin")&&strcmp(fi.fname+n-4,".BIN"))continue;
-  if(!strcmp(fi.fname,"WiFiDownloader.bin"))continue;
+  if(strcasecmp(fi.fname+n-4,".bin"))continue;
+  if(!strcasecmp(fi.fname,"NXBoot.bin")||!strcasecmp(fi.fname,"WiFiDownloader.bin"))continue;
   strcpy(extras[nextra++],fi.fname);
  }
  f_closedir(&dir);
@@ -281,11 +285,61 @@ static lv_res_t confirm(lv_obj_t*b,const char*txt){
  }
  gui_mbox_close(b);return LV_RES_INV;
 }
+/* One diagnostic feeds both the card and the launch guard. A missing
+ * entry, an unknown version and a known incompatibility need different fixes. */
+typedef struct { const char *label,*help; } Reason13;
+static const Reason13 ok13={"可以启动",NULL};
+static const Reason13 noemu13={"未找到虚拟系统","未找到虚拟系统。\n请确认 SD 卡上的 emuMMC 目录，\n或到 Hekate 查看虚拟系统设置。"};
+static const Reason13* reason13(unsigned which,const Target*t){
+ static const Reason13 recovery13={"需要恢复","请检查 SD 卡并重新启动，\n让启动器完成上次的恢复。"};
+ static const Reason13 hk13={"未识别 Hekate","请检查 SD 卡上的 Hekate 文件。\n优先读取 bootloader/update.bin。"};
+ static const Reason13 am13={"未识别大气层","无法读取大气层版本。\n请检查 atmosphere/package3，\n或到高级选项里单项安装。"};
+ static const Reason13 ini13={"无法读取启动配置","请检查 Hekate 的启动配置文件\nbootloader/hekate_ipl.ini。"};
+ static const Reason13 config13bad={"启动配置格式异常","请检查 bootloader/hekate_ipl.ini，\n确认第一个配置节为 [config]。"};
+ static const Reason13 sys13={"未匹配真实启动项","请检查 bootloader/hekate_ipl.ini。\n真实系统的自制启动项需指定\natmosphere/package3 和\nemummc_force_disable=1。"};
+ static const Reason13 stock13={"未匹配原版启动项","请检查 bootloader/hekate_ipl.ini。\n原版启动项需指定\natmosphere/package3、stock=1\n和 emummc_force_disable=1。"};
+ static const Reason13 emu13={"未匹配虚拟启动项","请检查 bootloader/hekate_ipl.ini。\n虚拟系统启动项需指定\natmosphere/package3 和\nemummcforce=1。"};
+ static const Reason13 read13={"主机版本读取失败","未能读取主机系统版本。\n请重启或通过 Hekate 检查主机存储。"};
+ static const Reason13 target13={"虚拟系统读取失败","请检查虚拟系统文件或分区，\n确认启动路径指向正确的虚拟系统。"};
+ static const Reason13 version13={"系统版本未知","尚未识别该系统的版本。\n请先使用一键更新，\n再查看兼容性。"};
+ static const Reason13 amOld13={"大气层不兼容","大气层不支持此系统版本。\n请在首页选择一键更新。"};
+ static const Reason13 hkOld13={"Hekate 不兼容","Hekate 不支持此系统版本。\n请在首页选择一键更新。"};
+ static const Reason13 amUnknown13={"大气层支持待确认","还不能确认大气层支持此系统。\n请先使用一键更新，\n再查看兼容性。"};
+ static const Reason13 hkUnknown13={"Hekate 支持待确认","还不能确认 Hekate 支持此系统。\n请先使用一键更新，\n再查看兼容性。"};
+ if(recovery<0)return &recovery13;
+ if(which==2&&!t)return &noemu13;
+ if(!hkver)return &hk13;
+ if(!ams||!limit)return &am13;
+ if(!config13)return &ini13;
+ if(config13!=2)return &config13bad;
+ if(t?!t->index:!slot[which])return t?&emu13:which==1?&sys13:&stock13;
+ unsigned lo=t?t->lo:real9;
+ if(!lo){
+  if(!strcmp(t?t->range:realtext,"Unknown build"))return &version13;
+  return t?&target13:&read13;
+ }
+ int a=am9(lo),h=he9(lo);
+ if(a<0)return &amOld13;
+ if(h<0)return &hkOld13;
+ if(a!=1)return &amUnknown13;
+ if(h!=1)return &hkUnknown13;
+ return &ok13;
+}
+static lv_res_t dismiss13(lv_obj_t*b,const char*t){
+ (void)t;gui_mbox_close(b);return LV_RES_INV;
+}
+static lv_res_t explain13(const Reason13*r){
+ static const char*buttons[]={"\221知道了",""};
+ gui_mbox(r->help,buttons,dismiss13);return LV_RES_OK;
+}
 static lv_res_t ask(lv_obj_t*b){
  for(pending=0;pending<5;pending++)if(actions[pending]==b)break;
  if(recovery<0){lv_label_set_text(msg,"需要恢复备份，请重启。");return LV_RES_OK;}
  if(pending>=5)return LV_RES_OK;
- if(block[pending]){lv_label_set_text(msg,block[pending]);return LV_RES_OK;}
+ if(pending==1||pending==3){
+  const Reason13*r=reason13(pending,NULL);
+  if(r->help)return explain13(r);
+ }
  static const char*buttons[]={"\221取消","\221启动",""};
  char text[320];
  s_printf(text,"确定启动%s吗？\n%s",names[pending],pending==4?extras[pos]:pending?picked[pending]:"");
@@ -383,9 +437,10 @@ static int recover_all(void){
 }
 static void read_versions(void){
  recovery=-1;nx_required=nx_installed=nx_install=0;hkver=real9=nt=ams=limit=0;
- memset(slot,0,sizeof slot);memset(block,0,sizeof block);
+ memset(slot,0,sizeof slot);config13=0;
  nextra=pos=0;strcpy(realtext,"Unknown");
  if(!g_sd_ok||sd_mount())return;
+ extern void recover_time13(void);recover_time13();
  recovery=recover_all();db_load9();load10();hkver=hk_scan();package();
  real9=sysver(realtext);enumerate9();entries();scan_extra();
  if(real9)nx_required=1;
@@ -416,9 +471,8 @@ static lv_res_t pick9(lv_obj_t*b){
    for(char*q=note;*q;q++)if(*q=='#')*q='_';
    lv_label_set_text(msg,note);return LV_RES_OK;
   }
-  if(!t->index||am9(t->lo)!=1||he9(t->lo)!=1){
-   lv_label_set_text(msg,!t->index?"请先在 Hekate 中配置虚拟系统启动项。":"暂时无法确认兼容性，请返回首页检查更新。");return LV_RES_OK;
-  }
+  const Reason13*r=reason13(2,t);
+  if(r->help)return explain13(r);
   actions[2]=b;slot[2]=t->index;strcpy(picked[2],t->label);return ask(b);
  }
  return LV_RES_OK;
@@ -435,14 +489,14 @@ static void show_targets(void){
   txt8(b,&gui_font_20,DIM8,t->base?"分区":"文件",300,22);
   txt8(b,&gui_font_20,DIM8,t->lo?t->range:"版本未知",395,22);
   int a=am9(t->lo),h=he9(t->lo);
-  const char*status=!t->index?"缺少启动项":!a||!h?"兼容性待确认":a<0||h<0?"需要更新":"可以启动";
+  const Reason13*r=reason13(2,t);
   if(detail11){
    both9(line,t->lo);
    txt8(b,&gui_font_20,a==1&&h==1?MINT8:GOLD8,line,681,22);
-  }else txt8(b,&gui_font_20,t->index&&a==1&&h==1?MINT8:GOLD8,status,853,22);
+  }else txt8(b,&gui_font_20,r->help?GOLD8:MINT8,r->label,853,22);
   txt8(b,&gui_icons_20,DIM8,ICON_RIGHT,1122,23);
  }
- if(nt){for(unsigned j=0;j<5&&page9+j<nt;j++){Target*t=&targets[page9+j];if(t->index&&am9(t->lo)==1&&he9(t->lo)==1){lv_group_focus_obj(emurows[j]);break;}}}
+ if(nt){for(unsigned j=0;j<5&&page9+j<nt;j++){Target*t=&targets[page9+j];if(!reason13(2,t)->help){lv_group_focus_obj(emurows[j]);break;}}}
  else txt8(w,&gui_font_25,DIM8,"没有找到虚拟系统，请检查 SD 卡。",-1,297);
  footer8(w,detail11?"问号表示兼容性未知。点击查看启动项。":"系统版本为估算值。无法确认兼容性时会禁止启动。");
  if(page9){actions[1]=key8(w,844,574,180,62,switchpage9);txt8(actions[1],&gui_font_20,GUI_COL_TEXT,"上一页",-1,17);}
@@ -533,10 +587,9 @@ void component_page9(void){
  footer8(w,"更新时请保持供电。安装完成后请重启启动器。");
  lv_group_focus_obj(first);
 }
-static const char *blocked11(unsigned i){
- if(!slot[i])return "没有匹配的启动项，请检查 Hekate 配置。";
- if(!real9||am9(real9)==0||he9(real9)==0)return "兼容性待确认，请先检查更新。";
- return am9(real9)<0||he9(real9)<0?"当前版本不兼容，请检查更新。":NULL;
+void advanced_back13(void){advanced11();}
+static lv_res_t network13(lv_obj_t*b){
+ (void)b;gui_show(gui_network13);return LV_RES_INV;
 }
 static void advanced11(void){
  lv_obj_t*w=page8("高级选项",0);component9=0;expert11=1;read_versions();
@@ -544,8 +597,7 @@ static void advanced11(void){
  s_printf(v,"AMS %s    /    Hekate %s",av,hv);
  heading8(w,"启动与维护",v);
  actions[0]=row11(w,52,158,576,ICON_COGS,"Hekate","进入引导菜单",MINT8,ask);
- block[1]=blocked11(1);
- actions[1]=row11(w,652,158,576,ICON_CHIP,"真实系统 / 自制模式",block[1]?"无法启动，点此查看原因":"直接使用主机存储",GOLD8,ask);
+ row11(w,652,158,576,ICON_WIFI,"网络与时间","自动连接和时间同步",BLUE8,network13);
  row11(w,52,288,576,ICON_LIST,"其他启动工具","选择 SD 卡中的 payload",BLUE8,files_open8);
  row11(w,652,288,576,ICON_REFRESH,"单项更新","单独下载、安装或恢复备份",BLUE8,manage11);
  row11(w,52,418,576,ICON_WRENCH,"硬件检测","打开英文工具箱",DIM8,hw11);
@@ -556,33 +608,104 @@ static void advanced11(void){
 }
 static lv_res_t emu11(lv_obj_t*b){
  detail11=0;
+ if(!nt)return explain13(reason13(2,NULL));
  if(nt==1){emurows[0]=b;page9=0;return pick9(b);}
  return select9(b);
 }
-static lv_obj_t*system11(lv_obj_t*w,int x,const char*ic,const char*title,const char*desc,const char*state,lv_color_t color,lv_action_t fn){
- lv_obj_t*b=key8(w,x,155,576,282,fn);
- txt8(b,&gui_icons_100,color,ic,-1,21);
- txt8(b,&gui_font_30,GUI_COL_TEXT,title,-1,138);
- txt8(b,&gui_font_20,DIM8,desc,-1,189);
- txt8(b,&gui_font_20,color,state,-1,230);
- return b;
-}
 void gui_launcher(void){
- lv_obj_t*w=page8("NX Boot    /    0.12.0",1);
+ lv_obj_t*w=page8("NX Boot    /    0.13.0",1);
  gui_set_back(advanced11);
  expert11=0;component9=0;read_versions();
  heading8(w,"选择要进入的系统","");
+ const Reason13*sys=reason13(1,NULL),*stock=reason13(3,NULL);
+ const Reason13*emu=reason13(2,nt?&targets[0]:NULL);
  unsigned count=0;
- for(unsigned j=0;j<nt;j++)if(targets[j].index&&am9(targets[j].lo)==1&&he9(targets[j].lo)==1)count++;
- char line[150];
- if(!nt)strcpy(line,"未找到虚拟系统");
- else if(!count)strcpy(line,"暂不可用，查看原因");
- else if(nt==1)strcpy(line,"可以启动");
- else s_printf(line,"%d 个可用，点此选择",count);
- actions[2]=system11(w,52,ICON_SDCARD,"虚拟系统","使用 SD 卡上的独立系统",line,count?MINT8:GOLD8,emu11);
- block[3]=blocked11(3);
- actions[3]=system11(w,652,ICON_SHIELD,"原版系统","使用主机内置的官方系统",block[3]?"暂不可用，查看原因":"可以启动",block[3]?GOLD8:BLUE8,ask);
- lv_obj_t*check=row11(w,52,463,1176,ICON_WIFI,"一键更新","连接一次 Wi-Fi，自动更新已安装的软件，不升级主机系统",MINT8,basic11);
- footer8(w,recovery>0?"已恢复上次备份，请重新检查启动项。":!nt?"没有找到虚拟系统，请确认 SD 卡内容。":"");
- lv_group_focus_obj(count?actions[2]:check);
+ int mixed=0;
+ for(unsigned j=0;j<nt;j++){
+  const Reason13*r=reason13(2,&targets[j]);
+  if(!r->help)count++;
+  if(r!=emu)mixed=1;
+ }
+ char line[96];
+ if(count&&nt>1)s_printf(line,"%d 个可用，点此选择",count);
+ else strcpy(line,mixed?"点此查看各系统状态":emu->label);
+ actions[2]=tile8(w,0,ICON_SDCARD,"虚拟系统","使用 SD 卡上的独立系统",line,count?MINT8:GOLD8,emu11);
+ actions[1]=tile8(w,1,ICON_CHIP,"真实系统","在主机存储上运行自制软件",sys->label,sys->help?GOLD8:MINT8,ask);
+ actions[3]=tile8(w,2,ICON_SHIELD,"原版系统","使用主机内置的官方系统",stock->label,stock->help?GOLD8:BLUE8,ask);
+ lv_obj_t*check=row11(w,52,463,1176,ICON_WIFI,"一键更新","自动检查并更新 SD 卡上的软件，不升级主机系统",MINT8,basic11);
+ footer8(w,recovery>0?"已恢复上次备份，请重新检查启动项。":!count||sys->help||stock->help?"点按黄色图标可查看原因和处理方法。":"");
+ lv_group_focus_obj(count?actions[2]:stock->help?check:actions[3]);
 }
+
+extern int network_info13(char*,int*,int*,char*);
+extern int network_save13(int,int),network_forget13(void);
+static lv_obj_t*tzbtn13[6],*zoneLabel13,*autoLabel13,*autoKey13;
+static int settingZone13,disable13,has13;
+static void render_zone13(void){
+ char s[110];
+ if(settingZone13==2000)strcpy(s,"自动识别现有时区");
+ else if(settingZone13==2001)strcpy(s,"不同步 Hekate");
+ else{
+  int n=settingZone13<0?-settingZone13:settingZone13;
+  s_printf(s,"UTC %s%02d:%02d",settingZone13<0?"-":"+",n/60,n%60);
+ }
+ lv_label_set_text(zoneLabel13,s);
+ lv_label_set_text(autoLabel13,disable13?"已关闭":"已开启");
+}
+static lv_res_t change13(lv_obj_t*b){
+ int zone=settingZone13,off=disable13;
+ if(b==autoKey13)off=!off;
+ else if(b==tzbtn13[0])zone=2000;
+ else if(b==tzbtn13[1])zone=480;
+ else if(b==tzbtn13[5])zone=2001;
+ else{
+  if(zone>=2000)zone=0;
+  zone+=b==tzbtn13[2]?-60:b==tzbtn13[3]?60:15;
+  if(zone>840||zone< -720)return LV_RES_OK;
+ }
+ if(!network_save13(off,zone)){lv_label_set_text(msg,"设置未保存，请检查 SD 卡。");return LV_RES_OK;}
+ disable13=off;settingZone13=zone;render_zone13();
+ lv_label_set_text(msg,"设置已保存，下次联网时生效。");
+ return LV_RES_OK;
+}
+static lv_res_t erase_choice13(lv_obj_t*b,const char*t){
+ int go=!strcmp(t,"忘记");gui_mbox_close(b);
+ if(go){
+  if(network_forget13())gui_show(gui_network13);
+  else lv_label_set_text(msg,"未能删除连接信息，请检查 SD 卡。");
+ }
+ return LV_RES_INV;
+}
+static lv_res_t eraseAsk13(lv_obj_t*b){
+ (void)b;
+ if(!has13){lv_label_set_text(msg,"连接 Wi-Fi 时选择「记住并连接」即可。");return LV_RES_OK;}
+ static const char*labels[]={"\221取消","\221忘记",""};
+ gui_mbox("忘记此网络？\n下次连接时需重新输入密码。",labels,erase_choice13);
+ return LV_RES_OK;
+}
+void gui_network13(void){
+ lv_obj_t*w=page8("网络与时间",0);gui_set_back(advanced_back13);
+ char ssid[70],time[128];
+ has13=network_info13(ssid,&disable13,&settingZone13,time);
+ heading8(w,"Wi-Fi",has13>0?"已记住一个网络":has13<0?"连接信息不可用":"尚未记住网络");
+ autoKey13=key8(w,52,148,576,112,change13);
+ txt8(autoKey13,&gui_font_25,GUI_COL_TEXT,"自动连接",28,19);
+ autoLabel13=txt8(autoKey13,&gui_font_20,MINT8,"",438,21);
+ txt8(autoKey13,&gui_font_20,DIM8,"进入更新页面时连接，离线启动不受影响",28,66);
+ lv_obj_t*r=key8(w,652,148,576,112,eraseAsk13);
+ txt8(r,&gui_font_25,GUI_COL_TEXT,"忘记网络",28,19);
+ txt8(r,&gui_font_20,has13<0?GOLD8:DIM8,has13>0?ssid:has13<0?"清除当前 SD 卡上的连接信息":"连接时可选择记住网络",28,66);
+ txt8(w,&gui_font_30,GUI_COL_TEXT,"Hekate 时间同步",52,306);
+ zoneLabel13=txt8(w,&gui_font_25,MINT8,"",404,308);
+ render_zone13();
+ txt8(w,&gui_font_20,DIM8,time,52,360);
+ const char*opts[]={"自动","东八区","- 1 小时","+ 1 小时","+ 15 分钟","不同步"};
+ for(unsigned i=0;i<6;i++){
+  tzbtn13[i]=key8(w,52+i*198,417,186,74,change13);
+  txt8(tzbtn13[i],&gui_font_20,i<2?BLUE8:GUI_COL_TEXT,opts[i],-1,24);
+ }
+ txt8(w,&gui_font_20,DIM8,"联网校时后只更新已有的 Nyx 配置，保留夏令时设置。无法确定时区时，请手动选择。",52,528);
+ footer8(w,"NX Boot 单独保存校时结果，不修改主机硬件时钟。");
+ lv_group_focus_obj(autoKey13);
+}
+

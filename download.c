@@ -475,7 +475,7 @@ static int run(net_t*lease){
  if(W->component==WIFI_BATCH)return batch12();
  return download_one12();
 }
-int download(net_t*lease){return run(lease)==1;}
+int download(net_t*lease){int ok=run(lease)==1;W->elapsed=sys_now();return ok;}
 // Mbed TLS replaces these defaults with its bounded allocator before first use.
 void *calloc(size_t n,size_t size){(void)n;(void)size;return NULL;}
 void free(void*p){(void)p;}

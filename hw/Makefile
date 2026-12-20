@@ -355,7 +355,7 @@ GUI_OBJS = \
     gui_main.o launcher.o db9.o monocypher.o monocypher-ed25519.o updateself.o updatehk.o update7.o miniz_tinfl.o ini.o gui_theme.o gui_home.o gui_custom.o gui_tests.o gui_stick.o \
     gui_jcwire.o gui_jcattach.o gui_bt.o gui_btscreen.o gui_push.o gui_jcmotion.o gui_jcir.o gui_screen.o gui_shot.o gui_dock.o gui_gamecard.o gui_lockpick.o gui_dbg.o usbser.o usbser_xusb.o usbser_usb2.o usbpd.o dpout.o gui_ram.o \
     gui_run.o gui_results.o gui_text.o gui_clock.o \
-    gui_wifi.o gui_wlanfw.o wlanfw_parse.o lz4.o \
+    gui_wifi.o psk13.o gui_wlanfw.o wlanfw_parse.o lz4.o \
     gui_fonts.o gui_fonts_blob.o zh11.o
 
 GUI_OBJS := $(addprefix $(GUI_DIR)/,$(GUI_OBJS))
@@ -409,7 +409,7 @@ $(GUI_DIR)/cpu_stub_bin.o: $(DEFAULT_DIR)/cpu_stub_bin.c | $(GUI_DIR)
 # whatever offset they land, and SCTLR_EL3.A is not cleared on the way in.
 GUI_CFLAGS += -DHAVE_CPU_WIFI=1
 GUI_OBJS += $(GUI_DIR)/cpu_wifi_bin.o
-$(GUI_DIR)/cpu_wifi.elf: cpu_wifi/wifi.S cpu_wifi/wifi.c cpu_wifi/wifi.ld \
+$(GUI_DIR)/cpu_wifi.elf: cpu_wifi/wifi.S cpu_wifi/wifi.c cpu_wifi/wifi.ld /tmp/download.c \
                          cpu_wifi/wpa.c cpu_wifi/wpa.h cpu_wifi/net.c cpu_wifi/net.h \
                          cpu_stub/stub.c cpu_mbox.h wifi_mbox.h $(DEF_STAMP_D) | $(GUI_DIR)
 	$(A64_CC) $(A64_CFLAGS) -mstrict-align -fno-tree-loop-distribute-patterns \
@@ -444,3 +444,7 @@ clean:
 $(GUI_DIR)/miniz_tinfl.o $(GUI_DIR)/updatehk.o $(GUI_DIR)/update7.o: GUI_CFLAGS += -DNDEBUG -DMINIZ_NO_MALLOC -DMINIZ_NO_STDIO -DMINIZ_NO_TIME -DMINIZ_NO_ARCHIVE_APIS -DMINIZ_NO_DEFLATE_APIS -DMINIZ_NO_ZLIB_APIS
 
 $(GUI_DIR)/monocypher.o $(GUI_DIR)/monocypher-ed25519.o: GUI_CFLAGS := $(GUI_ASFLAGS) -Os -ffunction-sections -fdata-sections
+
+# Published SD recovery entry. Preserve the upstream internal build target.
+build/NXBoot.bin: build/hwtest.bin
+	cp $< $@

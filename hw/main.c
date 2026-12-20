@@ -291,7 +291,7 @@ void ipl_main(void)
     gfx_clear_grey(0x1B);
     gfx_con_setpos(0, 0);
     gfx_con_setcol(COL_HEADER, 1, COL_BG);
-    gfx_printf("WiFiDownloader - loading SD:/nxwifi/gui.bin\n\n");
+    gfx_printf("NX Boot - loading SD:/nxwifi/gui.bin\n\n");
     gfx_con_setcol(COL_DEFAULT, 1, COL_BG);
 
     /* Backlight on (1 s ramp). Drawing happens in parallel with the

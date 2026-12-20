@@ -13,7 +13,10 @@
  * of A57 time. Built into the CPU0 image, and compiled on the host by
  * host_tools/test_wpa.c, which checks it against the published vectors.
  */
-#ifdef WPA_HOST
+#ifdef HWTEST_GUI
+#include <utils/types.h>
+#include <string.h>
+#elif defined(WPA_HOST)
 #include <stdint.h>
 #include <string.h>
 typedef uint8_t  u8;

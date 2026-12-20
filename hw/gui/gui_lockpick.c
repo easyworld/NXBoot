@@ -74,6 +74,6 @@ void gui_lockpick(void)
     gui_mbox("#FF8000 Start Lockpick_RCM?#\n\n"
              "This external tool can save the "
              "console's keys to switch/prod.keys on the SD card, which is private. "
-             "Restart WiFiDownloader, scan again. Never share the key file.",
+             "Restart NX Boot, scan again. Never share the key file.",
              map, _lp_action);
 }

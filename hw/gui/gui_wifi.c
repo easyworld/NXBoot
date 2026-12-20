@@ -230,6 +230,71 @@ static void _sanitize(char *dst, const char *src, u32 max)
     dst[o] = 0;
 }
 
+#include <utils/util.h>
+#include "time13.h"
+#include "profile13.h"
+static int autoTry13, wantSave13, stored13, clockFlags13, afterAuto13, missing13;
+static lv_obj_t *keyInfo13;
+static int secured13;
+static int havefile13(const char *path){
+    FILINFO f;
+    return f_stat(path,&f)==FR_OK&&!(f.fattrib&AM_DIR)&&f.fsize;
+}
+static int preflight13(void){
+    missing13=0;
+    if(!g_sd_ok||sd_mount()){
+        lv_label_set_text(s_log,"无法读取 SD 卡，请检查后重启。");return 0;
+    }
+    int fw=havefile13("hwtest/wlan_fw.bin"),nv=havefile13("hwtest/wlan_nvram.txt");
+    missing13=!havefile13("switch/prod.keys");
+    if(s_fw_ok||(fw&&nv))return 1;
+    if(!fw&&!nv&&!missing13)return 1;
+    lv_label_set_text(s_title,"无线网络不可用");
+    if(fw||nv)lv_label_set_text(s_log,missing13?
+       "无线固件缓存不完整，且未找到\nSD:/switch/prod.keys\n\n请检查 SD:/hwtest/ 下的两个无线固件文件。":
+       "无线固件缓存不完整。\n\n请检查 SD:/hwtest/ 下的两个无线固件文件。");
+    else lv_label_set_text(s_log,
+       "未找到\nSD:/switch/prod.keys\n\n也没有可用的无线固件缓存。\n\n请检查 SD 卡。离线启动不受影响。");
+    lv_label_set_text(s_info,"SD:/hwtest/wlan_fw.bin\nSD:/hwtest/wlan_nvram.txt");
+    return 0;
+}
+static void clear_input13(void){
+    crypto_wipe((void*)W->join_psk,sizeof W->join_psk);
+    crypto_wipe((void*)W->saved_psk13,sizeof W->saved_psk13);
+    W->use_saved13=0;
+    crypto_wipe(s_pick_psk,sizeof s_pick_psk);
+    wantSave13=0;s_pick_ready=false;
+}
+static void remember_after_join13(void){
+    if(wantSave13&&W->join_req&&W->keyed&&W->ip_addr&&W->net_step>=WIFI_NET_BOUND){
+        stored13=remember13(s_pick_ssid,s_pick_psk)?1:-1;
+    }
+    clear_input13();
+}
+int network_info13(char*ssid,int*off,int*z,char*stamp){
+    network13_t n;
+    prefs_load13();
+    *off=disabled13;*z=zone13;
+    int ok=profile13(&n);
+    if(ok>0)_sanitize(ssid,n.ssid,32);
+    crypto_wipe(&n,sizeof n);
+    u32 last=last_sync13();
+    if(last){
+        rtc_time_t t;max77620_rtc_epoch_to_date(last,&t);
+        s_printf(stamp,"上次校时    %04d-%02d-%02d   %02d:%02d UTC",t.year,t.month,t.day,t.hour,t.min);
+    }else strcpy(stamp,"尚未保存校时结果，联网检查更新后会自动保存。");
+    return ok;
+}
+int network_save13(int off,int z){return prefs_save13(off,z);}
+int network_forget13(void){return forget13();}
+static const char*clock_report13(void){
+    if(clockFlags13&8)return "保存失败，请检查 SD 卡";
+    if(clockFlags13&4)return "未同步 Nyx，请检查时区";
+    if(clockFlags13&2)return "已与 Hekate 同步";
+    if(clockFlags13&1)return "已保存校时结果";
+    return NULL;
+}
+
 /* ---- the password keypad ---------------------------------------------
  *
  * LVGL's own keyboard (lv_kb) is compiled out here and its default map
@@ -241,20 +306,20 @@ static const char *KB_LOWER[] = {
     "q","w","e","r","t","y","u","i","o","p","\n",
     "a","s","d","f","g","h","j","k","l","Del","\n",
     "ABC","z","x","c","v","b","n","m",".","-","\n",
-    "#+=","\204Space","\202取消","\203连接","" };
+    "#+=","\202空格","\202取消","\202仅本次","\203记住并连接","" };
 static const char *KB_UPPER[] = {
     "1","2","3","4","5","6","7","8","9","0","\n",
     "Q","W","E","R","T","Y","U","I","O","P","\n",
     "A","S","D","F","G","H","J","K","L","Del","\n",
     "abc","Z","X","C","V","B","N","M","_","+","\n",
-    "#+=","\204Space","\202取消","\203连接","" };
+    "#+=","\202空格","\202取消","\202仅本次","\203记住并连接","" };
 /* The corner key is the way back, where "#+=" is on the letter maps. */
 static const char *KB_SYM[] = {
     "!","@","#","$","%","^","&","*","(",")","\n",
     "-","_","=","+","[","]","{","}",";",":","\n",
     "'","\"",",",".","<",">","/","?","~","`","\n",
     "ABC","\\","|","Del","\n",
-    "abc","\204Space","\202取消","\203连接","" };
+    "abc","\202空格","\202取消","\202仅本次","\203记住并连接","" };
 
 /* The card the keypad sits on: the screen's width less the margins, tall
  * enough for a title, the one line being typed and five key rows, and
@@ -307,6 +372,7 @@ static void _pw_close(void)
         return;
     lv_group_focus_freeze(gui_group(), false);
     gui_keypad_grab(false);
+    if(s_pw_ta)lv_ta_set_text(s_pw_ta,"");
     lv_obj_del(s_pw_bg);
     s_pw_bg = s_pw_ta = s_pw_kb = NULL;
     _view_back();
@@ -325,7 +391,7 @@ static void _pw_select(lv_obj_t *kb, bool corner)
     lv_btnm_ext_t *ext = lv_obj_get_ext_attr(kb);
     if (ext->btn_id_pr == LV_BTNM_PR_NONE)
         return;                 /* nothing was selected: leave it that way */
-    ext->btn_id_pr = corner ? (u16)(ext->btn_cnt - 4) : KB_ROW4;
+    ext->btn_id_pr = corner ? (u16)(ext->btn_cnt - 5) : KB_ROW4;
     lv_obj_invalidate(kb);
 }
 
@@ -335,11 +401,18 @@ static lv_res_t _pw_key(lv_obj_t *kb, const char *txt)
         _pw_close();
         return LV_RES_INV;
     }
-    if (!strcmp(txt, "连接")) {
+    if (!strcmp(txt, "记住并连接")||!strcmp(txt, "仅本次")) {
         const char *t = lv_ta_get_text(s_pw_ta);
         u32 n = strlen(t);
-        if (n > sizeof(s_pick_psk) - 1)
-            n = sizeof(s_pick_psk) - 1;
+        if(!s_pick_ssid[0]||((n||secured13)&&n<8)||n>63){
+            lv_label_set_text(keyInfo13,"请输入 8 至 63 位密码。");
+            return LV_RES_OK;
+        }
+        if(!n&&!strcmp(txt,"记住并连接")){
+            lv_label_set_text(keyInfo13,"开放网络请选「仅本次」。");
+            return LV_RES_OK;
+        }
+        autoTry13=0;wantSave13=!strcmp(txt,"记住并连接");
         memcpy(s_pick_psk, t, n);
         s_pick_psk[n] = 0;
         s_pick_ready = true;
@@ -352,7 +425,7 @@ static lv_res_t _pw_key(lv_obj_t *kb, const char *txt)
         lv_ta_del_char(s_pw_ta);
         return LV_RES_OK;
     }
-    if (!strcmp(txt, "Space")) {
+    if (!strcmp(txt, "空格")) {
         lv_ta_add_char(s_pw_ta, ' ');
         return LV_RES_OK;
     }
@@ -387,7 +460,7 @@ static void _pw_open(lv_obj_t *row, u32 r)
     const wifi_bss_t *b = &s_bss[r];
     u32 n = b->ssid_len > 32 ? 32 : b->ssid_len;
     memcpy(s_pick_ssid, (const void *)b->ssid, n);
-    s_pick_ssid[n] = 0;
+    s_pick_ssid[n] = 0;secured13=(b->flags&1)!=0;
 
     _view_keep(row);
     s_pw_bg = gui_dim();
@@ -395,17 +468,19 @@ static void _pw_open(lv_obj_t *row, u32 r)
 
     char name[40], line[80];
     _sanitize(name, (const char *)b->ssid, b->ssid_len);
-    s_printf(line, "请输入密码    %s", name[0] ? name : "(hidden)");
+    s_printf(line, "%s    %s",secured13?"请输入密码":"开放网络",name[0]?name:"(hidden)");
     lv_obj_t *t = gui_label(card, &gui_font_30, GUI_COL_TEXT, line);
     lv_obj_set_pos(t, PW_PAD, PW_PAD);
 
-    /* A passphrase saved in hwtest/hwtest.ini goes into the field. */
-    const char *saved = NULL;
-
+    keyInfo13=gui_label(card,&gui_font_20,GUI_COL_HINT,"记住后，连接凭据将保存到 SD 卡。");
+    lv_obj_align(keyInfo13,NULL,LV_ALIGN_IN_TOP_RIGHT,-PW_PAD,PW_PAD+5);
+    lv_obj_set_width(t,PW_W-465);
+    lv_label_set_long_mode(t,LV_LABEL_LONG_DOT);
+    lv_obj_set_size(t,PW_W-465,38);
     s_pw_ta = lv_ta_create(card, NULL);
     lv_ta_set_one_line(s_pw_ta, true);
     lv_ta_set_pwd_mode(s_pw_ta,true);
-    lv_ta_set_text(s_pw_ta, saved ? saved : "");
+    lv_ta_set_text(s_pw_ta,"");
     lv_obj_set_width(s_pw_ta, PW_W - 2 * PW_PAD);
     lv_obj_set_pos(s_pw_ta, PW_PAD, PW_PAD + 50);
 
@@ -423,12 +498,7 @@ static void _pw_open(lv_obj_t *row, u32 r)
     lv_group_focus_freeze(gui_group(), true);
     gui_keypad_grab(true);
 
-    /* With it there, Connect (the last key) is selected: one press joins. */
-    if (saved) {
-        lv_btnm_ext_t *ext = lv_obj_get_ext_attr(s_pw_kb);
-        ext->btn_id_pr = (u16)(ext->btn_cnt - 1);
-        _log(GUI_HEX_HINT, ICON_INFO, "passphrase from hwtest.ini");
-    }
+
 }
 
 static lv_res_t _act_row(lv_obj_t *row)
@@ -826,6 +896,15 @@ static void batch_result12(void){
             lv_label_set_text(s_cx_label[i],"");lv_label_set_text(s_cx_detail[i],"");
         }
     }
+    if(stored13||autoTry13){
+        lv_label_set_text(s_cx_label[4],"Wi-Fi");
+        lv_label_set_text(s_cx_detail[4],stored13<0?"未能记住网络":stored13?(disabled13?"已记住，自动连接关闭":"已记住网络"):"已自动连接");
+    }
+    const char*ct=clock_report13();
+    if(ct){
+        lv_label_set_text(s_cx_label[5],"时间");
+        lv_label_set_text(s_cx_detail[5],ct);
+    }
     lv_bar_set_value(s_cx_bar,failed12?0:100);
     lv_label_set_text(s_cx_pct,failed12?"--":"100%");
     lv_label_set_text(s_cx_note,saved);
@@ -844,47 +923,6 @@ static unsigned progress12(void){
 
 
 
-static const char *clock_source;
-static u32 nyx_offset(const char *text){
-    while(*text){
-        const char *end=text;
-        while(*end && *end!='\r' && *end!='\n')end++;
-        if(end-text>11&&!memcmp(text,"timeoffset=",11)){
-            const char *p=text+11;
-            int neg=*p=='-'; if(neg)p++;
-            if(end-p>=2&&p[0]=='0'&&(p[1]=='x'||p[1]=='X'))p+=2;
-            if(p==end||end-p>8)return 0;
-            u32 v=0;
-            for(;p<end;p++){
-                char c=*p;
-                if(c>='0'&&c<='9')v=v*16+c-'0';
-                else if((c|32)>='a'&&(c|32)<='f')v=v*16+(c|32)-'a'+10;
-                else return 0;
-            }
-            v=neg?0u-v:v;
-            return v==1?0:v;
-        }
-        text=*end?end+1:end;
-    }
-    return 0;
-}
-static void get_tls_time(rtc_time_t *rtc){
-    FIL file;
-    char ini[2049];
-    UINT n=0;
-    u32 off=0;
-    if(g_sd_ok && !sd_mount() && f_open(&file,"bootloader/nyx.ini",FA_READ)==FR_OK){
-        if(f_read(&file,ini,sizeof(ini)-1,&n)==FR_OK){
-            ini[n]=0;
-            off=nyx_offset(ini);
-        }
-        f_close(&file);
-    }
-    max77620_rtc_get_time(rtc);
-    W->epoch=max77620_rtc_date_to_epoch(rtc)+off;
-    clock_source=off?"Nyx":"RTC";
-    max77620_rtc_epoch_to_date(W->epoch,rtc);
-}
 static const char *cert_reason(u32 v){
     if(v==0xFFFFFFFFu || !v)return "Handshake failed";
     if(v&4)return "Name mismatch";
@@ -1160,9 +1198,7 @@ static void _stop(void)
         lv_task_del(s_task);
         s_task = NULL;
     }
-    memset((void*)W->join_psk,0,sizeof W->join_psk);
-    memset(s_pick_psk,0,sizeof s_pick_psk);
-    s_pick_ready=false;
+    remember_after_join13();
     gui_hide(s_btn,s_cx_up);
 }
 
@@ -1195,7 +1231,9 @@ static void _finish(void)
         else if(!W->join_req){
           s_printf(line,"找到 %d 个网络",W->nbss);
           lv_label_set_text(s_title,line);
-          lv_label_set_text(s_log,"选择右侧的网络并输入密码。\n\n连接后自动检查并安装可用更新。\n\n请保持供电，不要拔卡。");
+          lv_label_set_text(s_log,afterAuto13?
+          "自动连接失败，请选择网络重新连接。\n\n如需更换默认网络，请选择「记住并连接」。":
+          "选择网络并输入密码。\n\n连接后自动检查并安装可用更新。\n\n请保持供电，不要拔卡。");
         }
         if (W->why[0])
             _log(GUI_HEX_WARN, ICON_WARN, (const char *)W->why);
@@ -1230,7 +1268,19 @@ static void _finish(void)
     _stop();
     memset((void*)W->join_psk,0,sizeof W->join_psk);
     memset(s_pick_psk,0,sizeof s_pick_psk);
+    if(autoTry13&&W->join_req&&!W->ip_addr){
+        autoTry13=0;afterAuto13=1;
+        _cx_close();
+        if(s_chip_up){wifi_chip_stop();s_chip_up=false;_off_sync();}
+        _run();
+        return;
+    }
+    if(!W->join_req&&missing13&&s_fw_ok){
+        if(expert11)_log(GUI_HEX_HINT,ICON_INFO,"已使用无线固件缓存，无需 prod.keys。");
+        else _info_set("已使用无线固件缓存，无需 prod.keys。");
+    }
     int accepted10=W->join_req&&W->catlen&&g_sd_ok&&!sd_mount()&&cache10((const u8*)W->catalog,W->catlen);
+    clockFlags13=save_time13(accepted10,zone13);
     if(W->done==WIFI_MBOX_DONE && W->result==WIFI_OK && W->join_req && W->net_step==WIFI_NET_REACHED)
     {
         /* No cancellation during the synchronous FatFs commit/rollback. */
@@ -1309,7 +1359,8 @@ static void _tick(void *param)
 static void _run(void)
 {
     char why[128];
-    _cx_close();
+    _cx_close();stored13=clockFlags13=0;
+    if(!preflight13()){clear_input13();gui_hide(s_btn,false);return;}
     s_logbuf[0] = 0;
     lv_label_set_text(s_log,expert11?"":"正在搜索附近的无线网络，请稍候。");
     _info_set("");
@@ -1331,10 +1382,12 @@ static void _run(void)
             _log(GUI_HEX_FAIL, ICON_FAIL, why);
             lv_label_set_text(s_title, "#" GUI_HEX_FAIL " " ICON_WIFI "#  No firmware");
             gui_hide(s_btn, false);
-            if(!expert11){
-                lv_label_set_text(s_title,"无线网络不可用");
-                lv_label_set_text(s_log,"无法加载无线固件。请检查 SD 卡上的无线固件文件。");
-            }
+            lv_label_set_text(s_title,"无线网络不可用");
+            lv_label_set_text(s_log,r==-2?"未找到 SD:/switch/prod.keys，也没有可用的无线固件缓存。":
+                strstr(why,"cache")?"无线固件缓存不完整或损坏。请检查 SD:/hwtest/ 中的两个文件。":
+                strstr(why,"prod.keys")?"无法使用 SD:/switch/prod.keys，请检查文件。":
+                "无线固件加载失败，请检查 SD 卡。");
+            clear_input13();
             return;
         }
         s_fw_ok = true;
@@ -1361,7 +1414,15 @@ static void _run(void)
     W->scan_time_ms = WIFI_SCAN_MS;
     /* A network to join: the one picked on screen, else hwtest.ini's
      * first. The scan proves the receive path; a join proves the rest. */
-    if (s_pick_ready) {
+    if(autoTry13&&!disabled13){
+        network13_t net;
+        if(profile13(&net)==1){
+            W->join_req=1;W->use_saved13=1;
+            memcpy((void*)W->join_ssid,net.ssid,33);
+            memcpy((void*)W->saved_psk13,net.psk,32);
+        }else autoTry13=0;
+        crypto_wipe(&net,sizeof net);
+    }else if (s_pick_ready) {
         W->join_req = 1;
         memcpy((void *)W->join_ssid, s_pick_ssid, sizeof(W->join_ssid));
         memcpy((void *)W->join_psk, s_pick_psk, sizeof(W->join_psk));
@@ -1375,7 +1436,7 @@ static void _run(void)
         _log(GUI_HEX_HINT,ICON_INFO,line);
         u8 seed[80] __attribute__((aligned(64)))={0};
         if(se_rng_pseudo(seed,80)||!memcmp(seed,seed+16,16)){
-            _log(GUI_HEX_FAIL,ICON_FAIL,"SE RNG unavailable");gui_hide(s_btn,false);return;
+            clear_input13();_log(GUI_HEX_FAIL,ICON_FAIL,"SE RNG unavailable");gui_hide(s_btn,false);return;
         }
         memcpy((void*)W->seed,seed,48);
         memcpy((void*)W->nonce,seed+48,32);
@@ -1395,7 +1456,9 @@ static void _run(void)
     if (W->join_req) {
         lv_label_set_text(s_title,
             "#" GUI_HEX_ACCENT " " ICON_WIFI "#  正在连接...");
-        _cx_open((const char *)W->join_ssid, W->join_psk[0] != 0);
+        char safe[40];_sanitize(safe,(const char*)W->join_ssid,32);
+        _cx_open(safe,W->use_saved13||W->join_psk[0]!=0);
+        if(autoTry13)lv_label_set_text(s_cx_note,"正在连接已记住的 Wi-Fi...");
     } else {
         for (u32 r = 0; r < ROWS_MAX; r++)
             gui_hide(s_row[r], true);
@@ -1435,6 +1498,7 @@ static lv_res_t _act_off(lv_obj_t *btn)
     (void)btn;
     _cx_close();
     _stop();
+    autoTry13=afterAuto13=0;
     if(s_chip_up)wifi_chip_stop();
     s_chip_up = false;
     _off_sync();                /* nothing left for it to turn off */
@@ -1447,9 +1511,10 @@ static lv_res_t _act_scan(lv_obj_t *btn)
 {
     (void)btn;
     /* Scan means scan: a picked network is for the run its card started. */
-    s_pick_ready = false;
-    if (!s_running)
+    if(!s_running){
+        clear_input13();autoTry13=afterAuto13=0;
         _run();
+    }
     return LV_RES_OK;
 }
 
@@ -1491,7 +1556,7 @@ void gui_wifi_scan(void)
                         "#" GUI_HEX_ACCENT " " ICON_WIFI "#  无线网络");
     lv_obj_set_pos(s_title, GUI_COL2_X, GUI_TOP + 4);
     /* Wrapped: the firmware's version string is long and free-form. */
-    s_info = gui_label_wrap(win, &gui_font_mono, GUI_COL_HINT, GUI_COL2_W, "");
+    s_info = gui_label_wrap(win,expert11?&gui_font_mono:&gui_font_20, GUI_COL_HINT, GUI_COL2_W, "");
     lv_obj_set_pos(s_info, GUI_COL2_X, GUI_BOTTOM - 110);
 
     s_page = gui_page(win, GUI_COL2_X, LIST_Y, GUI_COL2_W,
@@ -1514,12 +1579,15 @@ void gui_wifi_scan(void)
     }
     s_running = false;
     s_task = NULL;
-    if(!expert11){
-        FILINFO fi;
-        if(s_fw_ok||(g_sd_ok&&!sd_mount()&&
-             f_stat("hwtest/wlan_fw.bin",&fi)==FR_OK&&fi.fsize&&
-             f_stat("hwtest/wlan_nvram.txt",&fi)==FR_OK&&fi.fsize))_act_scan(s_btn);
-    }
+    autoTry13=afterAuto13=wantSave13=0;
+    s_pick_ready=false;
+    prefs_load13();
+    if(!preflight13())return;
+    network13_t n;
+    autoTry13=!disabled13&&profile13(&n)==1;
+    crypto_wipe(&n,sizeof n);
+    if(autoTry13||!expert11)_run();
+
 }
 
 void status7(const char*t){lv_label_set_text(s_cx_note,t);gui_refresh_now();}
