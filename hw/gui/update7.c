@@ -1,0 +1,233 @@
+/* Only fixed destinations may reach FatFs. No ZIP or journal path is executed. */
+#ifndef SIM
+#include "gui.h"
+#include <sec/se.h>
+#include <storage/sd.h>
+extern void status7(const char*t);
+#define SHOW(t) status7(t)
+#else
+#include "sim.h"
+#endif
+#include "miniz_tinfl.h"
+#ifndef SIM
+extern int install_ok9(unsigned,unsigned,unsigned);
+#else
+#define install_ok9(c,v,cap) 1
+#endif
+#define MAXFILE (16u*1024*1024)
+#ifdef SELF10
+#define ACTIVE "nxwifi/pendingX.dat"
+#define DONE "nxwifi/restoreX.dat"
+#define TEMP "nxwifi/prepareX.dat"
+#define nx_apply self_apply
+#define nx_recover self_recover
+#define BAK9 "nxwifi/x%d"
+#define MAGIC9 0x584e3130u
+static const char *const dest7[]={"nxwifi/gui.bin"};
+static const char *const dirs7[]={"nxwifi"};
+#define N7 1
+#elif defined(HK9)
+#define ACTIVE "nxwifi/pendingH.dat"
+#define DONE "nxwifi/restoreH.dat"
+#define TEMP "nxwifi/prepareH.dat"
+#define nx_apply hk_apply
+#define nx_recover hk_recover
+#define BAK9 "nxwifi/h%d"
+#define MAGIC9 0x39484B4Eu
+static const char *const dest7[]={"bootloader/sys/emummc.kipm","bootloader/sys/l4t/bpmpfw.bin","bootloader/sys/l4t/bpmpfw_b01.bin","bootloader/sys/l4t/mtc_tbl_b01.bin","bootloader/sys/l4t/sc7entry.bin","bootloader/sys/l4t/sc7exit.bin","bootloader/sys/l4t/sc7exit_b01.bin","bootloader/sys/libsys_lp0.bso","bootloader/sys/libsys_minerva.bso","bootloader/sys/nyx.bin","bootloader/sys/res.pak","bootloader/sys/thk.bin","bootloader/update.bin"};
+static const char *const dirs7[]={"bootloader","bootloader/sys","bootloader/sys/l4t","bootloader/ini","bootloader/res","bootloader/payloads"};
+#define N7 13
+#else
+#define BAK9 "nxwifi/b%d"
+#define MAGIC9 0x3742584eu
+#define ACTIVE "nxwifi/pending7.dat"
+#define DONE "nxwifi/restore7.dat"
+#define TEMP "nxwifi/prepare7.dat"
+static const char *const dest7[]={
+ "atmosphere/config_templates/exosphere.ini","atmosphere/config_templates/override_config.ini",
+ "atmosphere/config_templates/stratosphere.ini","atmosphere/config_templates/system_settings.ini",
+ "atmosphere/hbl.nsp","atmosphere/hbl_html/accessible-urls/accessible-urls.txt",
+ "atmosphere/reboot_payload.bin","atmosphere/stratosphere.romfs","hbmenu.nro",
+ "switch/daybreak.nro","switch/haze.nro","switch/reboot_to_payload.nro","atmosphere/package3"
+};
+static const char *const dirs7[]={"atmosphere","atmosphere/config","atmosphere/config_templates","atmosphere/fatal_errors","atmosphere/flags","atmosphere/hbl_html","atmosphere/hbl_html/accessible-urls","atmosphere/kip_patches","switch"};
+#define N7 13
+#endif
+typedef struct {u32 magic,id,exists,version,oldsz[N7],oldcrc[N7],sz[N7],crc[N7],check;} Journal;
+static Journal j7;
+static u8 *scratch;
+static u32 table7[256];
+static void crc_init(void){
+ for(u32 i=0;i<256;i++){u32 v=i;for(int k=0;k<8;k++)v=v&1?(v>>1)^0xedb88320:v>>1;table7[i]=v;}
+}
+static u32 crc7(const void*ptr,u32 n){
+ const u8*b=ptr;u32 c=~0u;while(n--)c=(c>>8)^table7[(c^*b++)&255];return ~c;
+}
+static u32 rd(const u8*p){return p[0]|p[1]<<8|p[2]<<16|((u32)p[3]<<24);}
+static u32 word7(const u8*p){return p[0]|p[1]<<8;}
+static int state7(const char*p,u32*n){
+ FILINFO f;FRESULT r=f_stat(p,&f);
+ if(r==FR_NO_FILE||r==FR_NO_PATH)return 0;
+ if(r!=FR_OK||(f.fattrib&AM_DIR)||f.fsize>MAXFILE)return -1;
+ if(n)*n=f.fsize;
+ return 1;
+}
+static int read7(const char*p,void*b,u32 n){
+ FIL f;UINT got=0;if(f_open(&f,p,FA_READ)!=FR_OK)return 0;
+ int ok=f_size(&f)==n&&f_read(&f,b,n,&got)==FR_OK&&got==n;
+ return f_close(&f)==FR_OK&&ok;
+}
+static int put7(const char*p,const void*b,u32 n,u32 crc){
+ FIL f;UINT out=0;if(f_open(&f,p,FA_WRITE|FA_CREATE_NEW)!=FR_OK)return 0;
+ int ok=f_write(&f,b,n,&out)==FR_OK&&out==n;
+ return f_close(&f)==FR_OK&&ok&&read7(p,scratch,n)&&crc7(scratch,n)==crc;
+}
+static void slot7(char*p,int i,char type){
+ s_printf(p,BAK9 "/%c%d.bin",j7.id,type,i);
+}
+static int valid7(const char*p){
+ return read7(p,&j7,sizeof j7)&&j7.magic==MAGIC9&&j7.id<10000&&
+ j7.check==crc7(&j7,sizeof j7-4);
+}
+static int matches7(const char*p,u32 n,u32 c){
+ return n<=MAXFILE&&read7(p,scratch,n)&&crc7(scratch,n)==c;
+}
+static int restore7(int manual){
+ const char*marker=manual?DONE:ACTIVE;char p[64];
+ if(!valid7(marker))return 0;
+ // Preflight every backup and live target before touching any of them.
+ for(int i=0;i<N7;i++){
+  slot7(p,i,'o');
+  if((j7.exists&(1u<<i))&&!matches7(p,j7.oldsz[i],j7.oldcrc[i]))return 0;
+  int st=state7(dest7[i],NULL);
+  if(st<0||(manual&&!st))return 0;
+  if(st&&!matches7(dest7[i],j7.sz[i],j7.crc[i])&&
+      (!(j7.exists&(1u<<i))||!matches7(dest7[i],j7.oldsz[i],j7.oldcrc[i])))return 0;
+ }
+ if(manual&&f_rename(DONE,ACTIVE)!=FR_OK)return 0;
+ for(int i=N7-1;i>=0;i--){
+  const char*t=dest7[i];int st=state7(t,NULL);if(st<0)return 0;
+  if(j7.exists&(1u<<i)){
+   if(st&&matches7(t,j7.oldsz[i],j7.oldcrc[i]))continue;
+   slot7(p,i,'o');
+   if(!matches7(p,j7.oldsz[i],j7.oldcrc[i]))return 0;
+   char tmp[64];slot7(tmp,i,'r');
+   if(!matches7(tmp,j7.oldsz[i],j7.oldcrc[i])){
+    if(state7(tmp,NULL)==1&&f_unlink(tmp)!=FR_OK)return 0;
+    if(!matches7(p,j7.oldsz[i],j7.oldcrc[i])||!put7(tmp,scratch,j7.oldsz[i],j7.oldcrc[i]))return 0;
+   }
+   if(st&&f_unlink(t)!=FR_OK)return 0;
+   if(f_rename(tmp,t)!=FR_OK||!matches7(t,j7.oldsz[i],j7.oldcrc[i]))return 0;
+  }else if(st&&f_unlink(t)!=FR_OK)return 0;
+ }
+ return f_unlink(ACTIVE)==FR_OK;
+}
+int nx_recover(int manual){
+ crc_init();
+ int st=state7(ACTIVE,NULL);
+ if(st<0||(st&&manual))return -1;
+ if(!st&&!manual)return 0;
+ scratch=malloc(MAXFILE);if(!scratch)return -1;
+ int ok=restore7(manual);free(scratch);return ok?1:-1;
+}
+static const char*apply7(const u8*z,u32 len,u32 version,u32 required){
+ if(!required)return "Unknown HOS. Download only.";
+ if(len<22||len>8*1024*1024||state7(ACTIVE,NULL)!=0)return "Invalid ZIP or pending recovery";
+ const u8*end=z+len-22;
+ if(rd(end)!=0x06054b50||rd(end+4)||word7(end+20)||word7(end+8)!=word7(end+10)||
+    word7(end+10)>64||rd(end+16)>len-22||rd(end+12)!=len-22-rd(end+16))return "Unsupported ZIP layout";
+ memset(&j7,0,sizeof j7);j7.magic=MAGIC9;j7.version=version;
+ char p[64];
+ for(;j7.id<10000;j7.id++){
+  s_printf(p,BAK9 "",j7.id);FRESULT r=f_mkdir(p);
+  if(r==FR_OK)break;
+  if(r!=FR_EXIST)return "Cannot create backup folder";
+ }
+ if(j7.id==10000)return "Archive old backup folders";
+ SHOW("Extracting and verifying files. Keep power connected.");
+ u32 mask=0,total=0;const u8*c=z+rd(end+16);
+ for(u32 k=0;k<word7(end+10);k++){
+  if(end-c<46||rd(c)!=0x02014b50||word7(c+8)&~0x800u)return "Invalid ZIP entry";
+  u32 n=word7(c+28),span=46+n+word7(c+30)+word7(c+32),off=rd(c+42),comp=rd(c+20),size=rd(c+24),method=word7(c+10),crc=rd(c+16);
+  if(!n||n>=96||span>(u32)(end-c)||off>len-30||size>MAXFILE)return "Bad ZIP bounds";
+  const u8*l=z+off,*name=c+46;c+=span;
+  if(rd(l)!=0x04034b50||word7(l+8)!=method||word7(l+26)!=n||rd(l+18)!=comp||rd(l+22)!=size||rd(l+14)!=crc)return "ZIP headers disagree";
+  u32 pos=off+30+n+word7(l+28);
+  if(pos>rd(end+16)||comp>rd(end+16)-pos||memcmp(l+30,name,n))return "Invalid ZIP data";
+  if(name[n-1]=='/'){if(size||comp)return "Invalid ZIP folder";continue;}
+#ifdef HK9
+  // The top-level duplicate and optional theme icons are never installed.
+  if((n==31&&!memcmp(name,"bootloader/res/icon_payload.bmp",31))||
+     (n==30&&!memcmp(name,"bootloader/res/icon_switch.bmp",30)))continue;
+  char duplicate[56];s_printf(duplicate,"hekate_ctcaer_%d.%d.%d.bin",version>>24,(version>>16)&255,(version>>8)&255);
+  if(n==strlen(duplicate)&&!memcmp(name,duplicate,n))continue;
+#endif
+  int i=0;while(i<N7&&(strlen(dest7[i])!=n||memcmp(name,dest7[i],n)))i++;
+  if(i==N7||(mask&(1u<<i))||!size||(total+=size)>40*1024*1024)return "Unsupported ZIP file list";
+  mask|=1u<<i;j7.sz[i]=size;j7.crc[i]=crc;
+  if(method==0&&comp==size)memcpy(scratch,z+pos,size);
+  else if(method!=8||tinfl_decompress_mem_to_mem(scratch,size,z+pos,comp,0)!=size)return "ZIP inflate failed";
+  if(crc7(scratch,size)!=crc)return "ZIP CRC mismatch";
+  if(i==N7-1){
+#ifdef SELF10
+   if(size<65536||size>0x700000||rd(scratch+4)!=0x55475748||
+      rd(scratch+8)!=0x81000000+size||rd(scratch+12)!=0x81000000)
+     return "Invalid NX Boot GUI";
+#elif defined(HK9)
+   if(size<0x120||size>0x2ff00||memcmp(scratch+0x118,"ICTC",4))return "Bad Hekate header";
+   for(int k=0;k<3;k++)if(scratch[0x11c+k]!=(u8)('0'+((version>>(24-8*k))&255)))return "Hekate version mismatch";
+   if(!install_ok9(1,version,0))return "Unknown or unsupported Hekate build";
+#else
+   if(size<64||rd(scratch+4)>size-32)return "Bad package3";
+   const u8*f=scratch+rd(scratch+4);
+   if(memcmp(f,"FSS0",4)||rd(f+4)!=size||(rd(f+24)&0xffffff00)!=version)return "package3 version mismatch";
+   if(!install_ok9(0,version,rd(f+20)))return "Unknown or unsupported AMS build";
+   if(rd(f+20)<required)return "HOS exceeds package3 support";
+  #endif
+  }
+  slot7(p,i,'n');if(!put7(p,scratch,size,crc))return "Staging failed. Check SD space";
+ }
+ if(c!=end||mask!=(1u<<N7)-1)return "Incomplete release ZIP";
+ SHOW("Verifying backup. Do not remove the SD card.");
+ for(unsigned i=0;i<sizeof dirs7/sizeof dirs7[0];i++){
+  FRESULT r=f_mkdir(dirs7[i]);if(r!=FR_OK&&r!=FR_EXIST)return "SD directory error";
+ }
+ for(int i=0;i<N7;i++){
+  int st=state7(dest7[i],&j7.oldsz[i]);if(st<0)return "Cannot inspect installed file";
+  if(!st)continue;
+  if(!read7(dest7[i],scratch,j7.oldsz[i]))return "Backup read failed";
+#ifdef SELF10
+  if(j7.oldsz[i]<16||rd(scratch+4)!=0x55475748||rd(scratch+8)!=0x81000000+j7.oldsz[i])return "Invalid current GUI";
+  if(state7("nxwifi/rescue.bin",NULL)==1&&f_unlink("nxwifi/rescue.bin")!=FR_OK)return "Rescue slot busy";
+  if(!put7("nxwifi/rescue.bin",scratch,j7.oldsz[i],crc7(scratch,j7.oldsz[i])))return "Rescue copy failed";
+#endif
+  j7.exists|=1u<<i;j7.oldcrc[i]=crc7(scratch,j7.oldsz[i]);slot7(p,i,'o');
+  if(!put7(p,scratch,j7.oldsz[i],j7.oldcrc[i]))return "Backup failed. Check SD space";
+ }
+#ifdef SELF10
+ if(!j7.exists)return "Original GUI missing";
+#endif
+ j7.check=crc7(&j7,sizeof j7-4);
+ if(state7(TEMP,NULL)!=0)return "Stale journal. Check SD.";
+ if(!put7(TEMP,&j7,sizeof j7,crc7(&j7,sizeof j7))||f_rename(TEMP,ACTIVE)!=FR_OK||!valid7(ACTIVE))return "Journal error. Restart NX Boot";
+ SHOW("Installing verified files. Do not power off.");
+ for(int i=0;i<N7;i++){
+  slot7(p,i,'n');
+  if((j7.exists&(1u<<i))&&f_unlink(dest7[i])!=FR_OK)goto undo;
+  if(f_rename(p,dest7[i])!=FR_OK||!matches7(dest7[i],j7.sz[i],j7.crc[i]))goto undo;
+ }
+ if(state7(DONE,NULL)==1&&f_unlink(DONE)!=FR_OK)goto undo;
+ if(f_rename(ACTIVE,DONE)!=FR_OK)goto undo;
+#ifdef SELF10
+ return "Installed. Restart NX Boot.";
+#else
+ return "Installed. Close to refresh.";
+#endif
+undo:
+ SHOW("Installation failed. Restoring the backup.");
+ return restore7(0)?"Failed. Backup restored.":"Recovery pending. Restart NX Boot";
+}
+const char *nx_apply(const u8*z,u32 n,u32 v,u32 required){
+ crc_init();scratch=malloc(MAXFILE);if(!scratch)return "No extraction memory";
+ const char*s=apply7(z,n,v,required);free(scratch);return s;
+}

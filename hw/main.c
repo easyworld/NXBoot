@@ -1,0 +1,561 @@
+/*
+ * hwtest - one-shot Switch hardware probe / repair report.
+ *
+ * Inits the BPMP-side peripherals via Hekate's BDK and walks every chip the
+ * payload knows about. Output is mirrored three ways:
+ *
+ *   - LCD (paged, with health-coloured values)
+ *   - UART_B (Joy-Con right port, 115200 8N1, 1.8 V, CRLF line endings)
+ *   - SD card text file at backup/<emmc_serial>/hwtest.txt
+ *
+ * Use it on a console with a faulty screen by capturing the UART output, or
+ * pull the SD card afterwards if no UART rig is at hand.
+ *
+ * Navigation:
+ *   VOL+ / 'n'   next page
+ *   VOL- / 'p'   previous page
+ *   'r'          refresh current page (re-reads chips)
+ *   's'          re-save SD report
+ *   POWER / 'q'  power off the console
+ */
+
+#include "hwtest.h"
+#include "ui_menu.h"
+#include "dbgcfg.h"
+
+
+
+/* ------------------------------------------------------------------------ */
+/* Boot-time progress indicator                                             */
+/*                                                                          */
+/* During the boot UART dump (_log_uart_only = true), nothing is being      */
+/* drawn to the LCD - it sits on the static splash screen. To distinguish   */
+/* "still working" from "crashed", redraw a single status line below the   */
+/* splash with a spinner glyph + current probe name. The spinner ticks     */
+/* every call so even a single long-running probe (I2C census, ~3 s, scans */
+/* 0x08-0x77 on three buses) shows visible motion.                         */
+/*                                                                          */
+/* The status row lives at fixed pixel coordinates so it never collides    */
+/* with the scrolling splash text. Once the dump phase ends and the pager  */
+/* takes over, the screen gets cleared and the status row is gone.        */
+
+#define STATUS_ROW_PX  (16 * 8)   /* row 8: under the splash + init steps */
+#define STATUS_BLANK   "                                                                              "
+
+static u32 g_status_spin_idx = 0;
+
+void status_set(const char *msg)
+{
+    /* Runs once per probe during the boot sweep, which makes it the natural
+     * place to honour a reboot request. Deliberately BEFORE the g_show_status
+     * early-out: the host must be able to reclaim the console even when the
+     * spinner isn't being drawn. */
+    uart_poll_reboot();
+
+    if (!g_show_status)
+        return;
+
+    static const char spin[] = "|/-\\";
+    u32 saved_x = gfx_con.x;
+    u32 saved_y = gfx_con.y;
+    u32 saved_fg = gfx_con.fgcol;
+
+    /* Wipe the line, then redraw. STATUS_BLANK is exactly the LCD width
+     * so nothing left over from a previous (longer) message remains. */
+    gfx_con_setpos(0, STATUS_ROW_PX);
+    gfx_con.fgcol = COL_BG;
+    gfx_puts(STATUS_BLANK);
+    gfx_con_setpos(0, STATUS_ROW_PX);
+    gfx_con.fgcol = COL_INFO;
+    gfx_printf("  [%c] %s", spin[g_status_spin_idx & 3], msg);
+    g_status_spin_idx++;
+
+    /* Restore the cursor + colour so any subsequent _log_emit (which
+     * shouldn't fire while _log_uart_only is true, but defensive) lands
+     * back where it expected. */
+    gfx_con_setpos(saved_x, saved_y);
+    gfx_con.fgcol = saved_fg;
+}
+
+/* ------------------------------------------------------------------------ */
+/* Pager + UART command loop                                                */
+
+static int _enabled_page_count(void)
+{
+    int n = 0;
+    for (u32 i = 0; i < N_PAGES; i++)
+        if (page_enabled(i)) n++;
+    return n;
+}
+
+static int _enabled_page_ordinal(int idx)
+{
+    int n = 0;
+    for (int i = 0; i <= idx; i++)
+        if (page_enabled(i)) n++;
+    return n;
+}
+
+static int _page_step(int idx, int dir)
+{
+    for (u32 n = 0; n < N_PAGES; n++) {
+        idx += dir;
+        if (idx < 0) idx = (int)N_PAGES - 1;
+        if (idx >= (int)N_PAGES) idx = 0;
+        if (page_enabled(idx)) return idx;
+    }
+    return 0;
+}
+
+/* Compute the position of LCD page idx within its display group, e.g.
+ * for a Storage entry where idx = 17 returns (group_idx=4, group_total=7)
+ * meaning "this is the 4th of 7 pages with name 'Storage'". The LCD
+ * header surfaces this so the user knows where they are inside a
+ * multi-page domain. */
+static void _page_group_pos(int idx, int *out_group_idx, int *out_group_total)
+{
+    const char *name = g_pages[idx].name;
+    int total = 0, pos = 0;
+    for (u32 i = 0; i < N_PAGES; i++) {
+        if (page_enabled((int)i) && strcmp(g_pages[i].name, name) == 0) {
+            total++;
+            if ((int)i <= idx) pos = total;
+        }
+    }
+    *out_group_idx = pos;
+    *out_group_total = total;
+}
+
+static void render_page(int idx)
+{
+    gfx_clear_grey(0x1B);
+    gfx_con_setpos(0, 0);
+    gfx_con_setcol(COL_DEFAULT, 1, COL_BG);
+
+    /* The page-number header + help banner + separator are LCD chrome;
+     * the host viewer doesn't need them and showing them just confuses
+     * its parser (they don't match any of the three line shapes it
+     * recognises). Suppress them from UART, then re-enable so the
+     * actual probe body still ships over the wire. */
+    int gidx, gtot;
+    _page_group_pos(idx, &gidx, &gtot);
+    bool prev = _log_no_uart;
+    _log_no_uart = true;
+    if (gtot > 1) {
+        log_color(COL_HEADER, "hwtest - %s [%d/%d]  -  page %d/%d\n",
+                  g_pages[idx].name, gidx, gtot,
+                  _enabled_page_ordinal(idx), _enabled_page_count());
+    } else {
+        log_color(COL_HEADER, "hwtest - %s  -  page %d/%d\n",
+                  g_pages[idx].name,
+                  _enabled_page_ordinal(idx), _enabled_page_count());
+    }
+    LOG("n next | p prev | r refresh | a all | w wifi | s save | R reboot | q off\n");
+    LOG("=============================================================\n\n");
+    _log_no_uart = prev;
+
+    /* Page body goes to BOTH sinks. We emit the same `--- Name ---`
+     * boundary the boot dump uses so the host viewer parses each
+     * pager-driven re-render as a fresh page (or refresh of an
+     * existing one). The host viewer treats consecutive identical
+     * boundary names as the same logical page (Storage is 7 LCD
+     * pages but one host pane). */
+    log_color(COL_HEADER, "\n--- %s ---\n", g_pages[idx].name);
+    g_pages[idx].fn();
+}
+
+u32 g_dbg_uart = UART_B;
+
+/* Boot progress on the console's UART: UART-B until hwtest/hwtest.ini
+ * moves it. */
+static void _boot_trace(const char *msg)
+{
+    uart_send_crlf(g_dbg_uart, (u8 *)msg, strlen(msg));
+}
+
+int dbg_uart_recv(u8 *c)
+{
+    if (uart_recv(g_dbg_uart, c, 1) == 1)
+        return 1;
+    /* R from a bench on the right rail, whichever UART is the console. */
+    return g_dbg_uart != UART_B && uart_recv(UART_B, c, 1) == 1;
+}
+
+/* The console's UART from hwtest/hwtest.ini (dbgcfg.h), read once the text
+ * launcher takes over: the right rail unless the file picks the left rail
+ * or the test pads. Said on UART-B before the move. */
+static void _console_from_config(void)
+{
+    dbg_cfg_t cfg;
+    if (!sdmmc_get_sd_inserted() || sd_mount())
+        return;
+    dbg_cfg_read(&cfg);
+    sd_end();
+    char line[64];
+    if (cfg.bad[0]) {
+        s_printf(line, "[boot] console=%s unknown\n", cfg.bad);
+        _boot_trace(line);
+    }
+    if (cfg.uart < 0 || cfg.uart == UART_B ||
+        (cfg.uart == UART_C && fuse_read_hw_type() == FUSE_NX_HW_TYPE_HOAG))
+        return;
+    s_printf(line, "[boot] console moves to UART-%c\n", 'A' + cfg.uart);
+    _boot_trace(line);
+    dbg_uart_up(cfg.uart);
+    g_dbg_uart = cfg.uart;
+    s_printf(line, "\n=== hwtest === console on UART-%c\n", 'A' + cfg.uart);
+    DBG_SEND((u8 *)line, strlen(line));
+}
+
+void ipl_main(void)
+{
+    /* Bring up clocks, regulators, I2C, etc. */
+    hw_init();
+
+    /* Move the stack into IPL load region and wire up a heap. */
+    pivot_stack(IPL_LOAD_ADDR);
+    heap_init((void *)IPL_HEAP_START);
+
+    /* Bring up everything UART_B RX needs on the right Joy-Con rail.
+     * hw_init() only configures TX (PG0) for the debug log; RX requires
+     * four additional steps that are otherwise only done from
+     * bdk/input/joycon.c::_jc_power_supply when a real Joy-Con is being
+     * polled:
+     *
+     *   1. Route PG1 (UART2_RX) to SPIO mode so the Tegra UART2
+     *      controller actually owns the pin instead of the GPIO block.
+     *   2. Override hw_init's PINMUX_AUX_UART2_RX (= INPUT_ENABLE | TRISTATE)
+     *      with INPUT_ENABLE | PULL_UP. The Tegra UART idles at logic HIGH
+     *      and Hekate's TRISTATE setup leaves the pin high-impedance with
+     *      no internal pull. Joy-Cons happen to drive the line continuously
+     *      so they get away with it, but a passive USB-UART chassis adapter
+     *      that only drives during transmission lets the line float between
+     *      bytes and the receiver sees noise / framing errors.
+     *      switch-coreboot's _config_uart_b enables PULL_UP for exactly
+     *      this reason
+     *      (https://github.com/lulle2007200/switch-coreboot/blob/593ce32688de8600c6e61e7ccdd0e785f0e3267c/src/soc/nvidia/tegra210/lp0/sc7_exit/tegra_sc7_exit.c#L72).
+     *   3. Enable the 5 V supply to the Joy-Con-R rail. The RX line on
+     *      the chassis goes through a level-shifter that's powered from
+     *      this rail; without it the line stays floating regardless of
+     *      what the host adapter sends.
+     *   4. Drive PK3 high (Joy-Con-R charge-enable). This gates the
+     *      MOSFET that bridges the Tegra-side signals to the rail-side
+     *      pads.
+     *
+     * TX appears to "just work" without (2)/(3)/(4) because the Tegra side
+     * drives the line directly, but the return path is asymmetric. */
+    gpio_config(GPIO_PORT_G, GPIO_PIN_1, GPIO_MODE_SPIO);
+    PINMUX_AUX(PINMUX_AUX_UARTX_RX(UART_B)) = PINMUX_INPUT_ENABLE | PINMUX_PULL_UP;
+    regulator_5v_enable(REGULATOR_5V_JC_R);
+    PINMUX_AUX(PINMUX_AUX_GPIO_PK3) = PINMUX_DRIVE_4X | PINMUX_PULL_DOWN | 2;
+    gpio_direction_output(GPIO_PORT_K, GPIO_PIN_3, GPIO_HIGH);
+
+    /* Drain any phantom byte the receiver caught while the line was
+     * transitioning from "stuck LOW" (no pull) to "idle HIGH" (PULL_UP
+     * applied above). The LOW->HIGH edge briefly looks like a START bit
+     * + 8 zero data bits + STOP bit, decoding to a spurious 0x00 in the
+     * RX FIFO. uart_init() already cleared the FIFO during hw_init(),
+     * but our PINMUX override happens *after* uart_init, so the
+     * transition byte arrives later. Settle the line first then flush. */
+    usleep(2000);
+    {
+        volatile u32 *uart_b_lsr = (volatile u32 *)(0x70006040 + 0x14);
+        volatile u32 *uart_b_rbr = (volatile u32 *)(0x70006040 + 0x00);
+        while (*uart_b_lsr & 0x01)        /* LSR.RDR */
+            (void)*uart_b_rbr;            /* read and discard */
+    }
+
+    static const char banner[] =
+        "\n=== hwtest === active hardware diagnostic;"
+        " SD report: backup/<emmc_serial>/hwtest.txt\n";
+    uart_send_crlf(UART_B, (u8 *)banner, strlen(banner));
+
+    /* Bring up the LCD + console. The LCD is physically 720 x 1280
+     * portrait, but our gfx_putc renders in landscape: cursor coords go
+     * 0..1279 along the long axis and 0..719 along the short axis. The
+     * pixel-write helper inside gfx.c rotates each pixel 90 deg CW.
+     * Hold the console with the right Joy-Con rail (UART side) at the
+     * top to read the screen naturally. */
+    display_init();
+    _boot_trace("[boot] display_init ok\n");
+    u32 *fb = display_init_window_a_pitch();
+    _boot_trace("[boot] framebuffer ok\n");
+    gfx_init_ctxt(fb, 1280, 720, 720);
+    gfx_con_init();
+    _boot_trace("[boot] gfx ok\n");
+
+    /* Render the "initialising" splash IMMEDIATELY (before backlight
+     * ramp + before any other init) so when the panel becomes visible
+     * the user sees content rather than a few seconds of dark screen.
+     * The pager loop's first render_page() will overwrite this. */
+    gfx_clear_grey(0x1B);
+    gfx_con_setpos(0, 0);
+    gfx_con_setcol(COL_HEADER, 1, COL_BG);
+    gfx_printf("WiFiDownloader - loading SD:/nxwifi/gui.bin\n\n");
+    gfx_con_setcol(COL_DEFAULT, 1, COL_BG);
+
+    /* Backlight on (1 s ramp). Drawing happens in parallel with the
+     * ramp - by the time the panel is bright enough to read, the
+     * splash text below will already be on screen. */
+    display_backlight_pwm_init();
+    display_backlight_brightness(100, 1000);
+    _boot_trace("[boot] backlight ok\n");
+
+    /* The GUI stage, when the SD card has one; returns only when it does
+     * not (or VOL- is held), and the text launcher below takes over. */
+    ui_boot_gui();
+    _console_from_config();
+
+    /* Launcher. Keep it minimal: display plus VOL+/VOL-/POWER only.
+     * Touch and diagnostic subsystems are initialized only by tests that need
+     * them. RAM is a separate service payload because both memory trainers/tables
+     * cannot fit inside the normal RCM image. A failed RAM launch returns to
+     * this menu instead of trapping the user. */
+    ui_selection_t ui_sel = { UI_ACTION_HARDWARE, PROBE_G_ALL };
+    _boot_trace("[boot] launcher enter\n");
+    for (;;) {
+        ui_launcher(&ui_sel);
+        _boot_trace("[boot] launcher returned\n");
+        if (ui_sel.action != UI_ACTION_RAM)
+            break;
+        ui_chainload_ram();
+    }
+
+    /* Defer subsystem setup until an actual hardware test was selected.
+     * The launcher itself needs only display + physical buttons. */
+    bpmp_clk_rate_set(BPMP_CLK_NORMAL);
+    _boot_trace("[boot] bpmp clock ok\n");
+
+    if (ui_sel.probe_mask & PROBE_G_STORAGE) {
+        gfx_printf("  SD card / eMMC init     ...");
+        _boot_trace("[boot] sd init begin\n");
+        g_sd_ok = (sd_initialize(false) == 0);
+        _boot_trace("[boot] sd init end\n");
+        _boot_trace("[boot] emmc init begin\n");
+        g_emmc_ok = (emmc_initialize(false) == 0);
+        _boot_trace("[boot] emmc init end\n");
+        gfx_printf(" %s / %s\n", g_sd_ok ? "SD ok" : "SD fail",
+                                  g_emmc_ok ? "eMMC ok" : "eMMC fail");
+    }
+
+    if (ui_sel.probe_mask & PROBE_G_POWER) {
+        gfx_printf("  Thermal setup           ...");
+        tmp451_init();
+        _boot_trace("[boot] tmp451 ok\n");
+        gfx_printf(" done\n");
+    }
+
+    gfx_clear_grey(0x1B);
+    gfx_con_setpos(0, 0);
+    gfx_con_setcol(COL_HEADER, 1, COL_BG);
+    gfx_printf("hwtest - %s\n\n",
+               ui_sel.action == UI_ACTION_CUSTOM ? "custom hardware test" : "hardware test");
+    gfx_con_setcol(COL_DEFAULT, 1, COL_BG);
+    gfx_printf("Running probes, building report...\n");
+
+    /* Allocate the SD-report buffer BEFORE the boot dump and arm the
+     * capture sink. Every line emitted by the dump pass below also
+     * goes into this buffer via _log_capture_append, so save_report
+     * can later just dump the buffer to SD without re-running every
+     * probe, which would cost an extra 5-10 s. */
+    g_report_body = (char *)malloc(REPORT_CAP);
+    if (g_report_body)
+        log_capture_arm(g_report_body, REPORT_CAP);
+
+    /* Dump every probe to UART once at boot - the serial log is the
+     * primary diagnostic capture. The status spinner is only enabled
+     * here, subsequent on-demand probe runs (host 'G' refresh, plain
+     * 'r' refresh, save_report) leave g_show_status false so probes
+     * don't draw over the pager. */
+    g_show_status  = true;
+    _log_uart_only = true;
+    /* The PMIC's clear-on-read latches are captured before the sweep's
+     * active probes can set or clear them. */
+    probe_reset_snapshot();
+    log_color(COL_HEADER, "\n=== hwtest full UART dump ===\n");
+    run_probe_mask(ui_sel.probe_mask);
+    log_color(COL_HEADER, "\n=== end of dump - pager active on LCD ===\n\n");
+    _log_uart_only = false;
+    g_show_status  = false;
+
+    /* Detach the capture sink. The buffer remains for save_report. */
+    log_capture_arm(NULL, 0);
+
+    /* Auto-save the report to SD if we managed to reach the eMMC for
+     * the directory name. Re-saving via the 's' UART key just writes
+     * the same buffer again, no probes re-run. */
+    if (g_sd_ok && g_emmc_ok)
+        save_report();
+
+    int page = 0;
+    render_page(page);
+
+    for (;;) {
+        int c   = uart_getc();
+        u8  btn = btn_read();
+
+        bool advance = (c == 'n' || c == ' ') || (btn & BTN_VOL_UP);
+        bool back    = (c == 'p' || c == 'b') || (btn & BTN_VOL_DOWN);
+        bool refresh = (c == 'r');
+        bool refresh_all = (c == 'a' || c == 'A');
+        bool save    = (c == 's' || c == 'S');
+        /* 'R' (capital only - lowercase 'r' is refresh, 'b' is prev-page). */
+        bool reboot  = (c == 'R');
+        bool quit    = (c == 'q' || c == 'Q') || (btn & BTN_POWER);
+
+        if (advance || back) {
+            /* Batch consecutive nav chars from the UART RX FIFO before
+             * rendering. Without this, sending "nnnnn" from the host
+             * would re-run probes 5 times and dump 5 page bodies over
+             * UART, slow and wasteful when the user only cares about
+             * the final destination. We accumulate a delta then render
+             * once for the destination page. Anything other than n/p/
+             * space/b breaks the batch. */
+            int delta = advance ? 1 : -1;
+            for (;;) {
+                int next = uart_getc();
+                if (next == 'n' || next == ' ') delta++;
+                else if (next == 'p' || next == 'b') delta--;
+                else if (next < 0) break;       /* FIFO empty, render now */
+                else {
+                    /* Different command queued: hand it back so it runs
+                     * after this page renders. */
+                    uart_ungetc((u8)next);
+                    break;
+                }
+            }
+            while (delta > 0) { page = _page_step(page, 1); delta--; }
+            while (delta < 0) { page = _page_step(page, -1); delta++; }
+            render_page(page);
+        } else if (refresh) {
+            render_page(page);
+        } else if (c == 'W' || c == 'w') {
+            /* Re-run the PCIe Wi-Fi probe on demand. It runs in the boot
+             * sweep as well (WIFI_CFG_AUTORUN), so this is for repeating it
+             * without a reboot - after moving the console, or to watch a
+             * marginal link train twice. The bring-up itself is the risky
+             * part: a mis-sequenced one stalls CPU0 on the bus, which the
+             * BPMP supervises and recovers from by powergating the
+             * cluster. */
+            bool prev = _log_uart_only;
+            _log_uart_only = true;
+            log_color(COL_HEADER, "\n--- Wireless ---\n");
+            g_wifi_armed = true;
+            probe_wifi_pcie();
+            /* The verdict comes from the CPU0 half; the bring-up alone
+             * used to be re-run here and the link page left stale. */
+            probe_wifi_link();
+            _log_uart_only = prev;
+        } else if (c == 'G') {
+            /* Group refresh: 'G' followed by an ASCII group name and a
+             * '\n'. Re-runs every probe whose g_pages[].name matches the
+             * supplied string and re-emits each over UART, WITHOUT
+             * touching the LCD. The host viewer uses this to refresh a
+             * single pane (e.g. "Storage") without dragging the on-
+             * console display away from whatever the operator is
+             * looking at.
+             *
+             * 200 ms timeout on the name read; any byte other than \n
+             * / \r terminates the name normally. Empty name = no-op. */
+            char gname[64];
+            u32 glen = 0;
+            u32 deadline = get_tmr_us() + 200000;
+            while (glen < sizeof(gname) - 1) {
+                int b = uart_getc();
+                if (b < 0) {
+                    if ((s32)(get_tmr_us() - deadline) > 0) break;
+                    msleep(2);
+                    continue;
+                }
+                if (b == '\n' || b == '\r') break;
+                gname[glen++] = (char)b;
+            }
+            gname[glen] = 0;
+            /* An over-long name: discard the rest of the line, or what is
+             * left of it would be parsed as commands ('q' powers off). */
+            while (glen == sizeof(gname) - 1) {
+                int b = uart_getc();
+                if (b < 0) {
+                    if ((s32)(get_tmr_us() - deadline) > 0) break;
+                    msleep(2);
+                    continue;
+                }
+                if (b == '\n' || b == '\r') break;
+            }
+            if (glen > 0) {
+                bool prev = _log_uart_only;
+                _log_uart_only = true;   /* suppress LCD writes */
+                for (u32 i = 0; i < N_PAGES; i++) {
+                    if (strcmp(g_pages[i].name, gname) == 0) {
+                        log_color(COL_HEADER, "\n--- %s ---\n",
+                                  g_pages[i].name);
+                        g_pages[i].fn();
+                    }
+                }
+                _log_uart_only = prev;
+            }
+        } else if (refresh_all) {
+            /* 'a' = re-run every probe and re-emit the full UART dump,
+             * just like the boot-time sweep. The host viewer uses this to
+             * pull a fresh snapshot of every domain in one shot.
+             * The pager's currently-shown LCD page is then re-rendered
+             * so the on-console display stays in sync. The capture is
+             * re-armed too, so a later 's' saves this sweep rather than
+             * the boot-time one. */
+            _log_uart_only = true;
+            if (g_report_body)
+                log_capture_arm(g_report_body, REPORT_CAP);
+            log_color(COL_HEADER, "\n=== hwtest full UART dump ===\n");
+            run_probe_mask(g_run_mask);
+            log_color(COL_HEADER, "\n=== end of dump - pager active on LCD ===\n\n");
+            log_capture_arm(NULL, 0);
+            _log_uart_only = false;
+            render_page(page);
+        } else if (save) {
+            save_report();
+        } else if (reboot) {
+            /* 'R' = reboot, via do_reboot's MAX77620 SFT_RST power cycle.
+             *
+             * This is the return path for an iterative test loop: on a
+             * console whose boot payload is a UART sideloader (modchip or
+             * RCM jig re-injects it every boot), rebooting hands control
+             * straight back to that loader, so the host can push the next
+             * build without anyone touching the hardware.
+             *
+             * That loop needs a real power cycle, not a warm PMC MAIN_RST:
+             * a warm reset lands in RCM without re-triggering the modchip,
+             * which only glitches at power-on. See do_reboot for the full
+             * sequence and for why power_set_state is not used. */
+            do_reboot();
+        } else if (quit) {
+            while (btn_read() & BTN_POWER)
+                ;
+            /* Power the console off cleanly. Asserting MAX77620_REG_ONOFFCNFG1
+             * bit PWR_OFF tells the main PMIC to drop every regulator rail in
+             * the proper sequence, the SoC powers down for real.
+             *
+             * Why not reboot to RCM? `power_set_state(REBOOT_RCM)` runs
+             * hw_deinit which hangs partway through (display_end works,
+             * but the BPMP/MMU teardown stalls on this payload). The bare
+             * watchdog PMC reset DOES work but only re-enters RCM, it
+             * doesn't reload Hekate, so a picofly-less console ends up
+             * in RCM with no payload waiting. A clean power-off lets the
+             * user press POWER themselves to wake the modchip / RCM jig
+             * for the next payload. */
+            log_color(COL_HEADER, "Powering off...\n");
+            i2c_send_byte(I2C_5, MAX77620_I2C_ADDR,
+                          MAX77620_REG_ONOFFCNFG1, MAX77620_ONOFFCNFG1_PWR_OFF);
+            while (1)
+                ;
+        } else {
+            msleep(20);
+        }
+
+        /* Debounce: if a button is still held, wait for release before
+         * accepting the next press. UART chars don't need debouncing. */
+        if (btn) {
+            while (btn_read() == btn)
+                msleep(20);
+        }
+    }
+}

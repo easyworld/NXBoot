@@ -1,0 +1,12 @@
+Atmosphere 5a18bc2f00f87a53d229c65d8060e29eeff40b17 https://github.com/Atmosphere-NX/Atmosphere.git
+FuseCheck bcba35e88473cf60fbf1c7deab7b84726ed08c28 https://github.com/sthetix/FuseCheck.git
+hekate 9bd664520bfb9a82c49924168b3120cf83678780 https://github.com/CTCaer/hekate.git
+HWTest-RCM a6ba5f4b33f31d2cbdbe35b20dace8a12734544f https://github.com/Creased/HWTest-RCM.git
+lvgl-core f5895fc0ba4fdee91167ebf8065b3a10754ea706 https://github.com/lvgl/lvgl.git
+lwip af676ca4fc19cdd4f2950a0ec3c8c2828ee7ef75 https://github.com/lwip-tcpip/lwip.git
+mbedtls 597f3930559bc7826fec0452b39cbabf7e73ccc1 https://github.com/Mbed-TLS/mbedtls.git
+miniz 347653fb1b4dec254f71cebe3b6ca40fdaeab458 https://github.com/richgel999/miniz.git
+RCM-Emulator 13eb5f2bb9bfd194de297470955b94bc6ba8b776 https://github.com/Creased/RCM-Emulator.git
+TegraExplorer eea372812721342df37f666a43de12c6489fb762 https://github.com/suchmememanyskill/TegraExplorer.git
+tls36 e185d7fd85499c8ce5ca2a54f5cf8fe7dbe3f8df https://github.com/Mbed-TLS/mbedtls.git
+Monocypher 4.0.2 https://github.com/LoupVaillant/Monocypher
