@@ -27,14 +27,14 @@ dist/
 
 ## 打包与验证
 
-在构建完成后执行 `python3 -B tools/package.py`，在 `dist/` 下生成 SD 与 GUI 两个 ZIP。打包前会核对启动器显示版本、内部版本号，以及客户端和自建镜像的发布地址。以下 SHA-256 校验值适用于 v0.16.2。
+在构建完成后执行 `python3 -B tools/package.py`，在 `dist/` 下生成 SD 与 GUI 两个 ZIP。打包前会核对启动器显示版本、内部版本号，以及客户端和自建镜像的发布地址。以下 SHA-256 校验值适用于 v0.16.3。
 
 | 文件 | SHA-256 |
 | --- | --- |
 | `bootloader/payloads/NXBoot.bin` | `6f4aeaf099764d60d38177cbeeb2b462e7f02bfbb246d784b7acdef28397bc15` |
-| `nxboot/gui.bin` | `9169399902da32f392d47a8ba73a3c6b6012f7f11c8cd7779dfe566ec5718897` |
-| `NXBoot-0.16.2-SD.zip` | `0e87252c03cf1edc786ce2fe70888d5f448b455c5a1ecd6fd37d84962427998c` |
-| `NXBoot-0.16.2-GUI.zip` | `f2040e54d2dbf96173766e64dfe93f0fb25e9284fc05314c788f018dc9dbbc02` |
+| `nxboot/gui.bin` | `2451ae024705dca9247f47f9077b6ec6c2853e46a93930852ab0624ee814d8d2` |
+| `NXBoot-0.16.3-SD.zip` | `0a3320ed8c55946cb71995268f0967e2a4eccce666ad5a729e0c9c370d3ec258` |
+| `NXBoot-0.16.3-GUI.zip` | `b58e5b1a4f66b2dfa2cdd8411dae6f79bc03ad5befc7da1b6fda5b6eb22231a2` |
 
 主分支打包脚本统一使用 FAT 标记。直接运行 v0.16.0 标签中的打包脚本时，ZIP 的创建系统字段取决于运行平台，跨平台比对时请校验解压后的文件。
 

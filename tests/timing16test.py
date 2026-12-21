@@ -48,6 +48,19 @@ int main(void){
     snapshot16(&d,&w,start,0);
     assert(!d.directed&&d.fallback&&!d.retried&&d.ip_ms==1000);
     assert(!d.verified&&!d.ready_ms&&d.steps==1&&d.dns==5000);
+    w=(wifi_mbox_t){.magic=WIFI_MBOX_MAGIC,.join_req=1,.keyed=1,.net_step=WIFI_NET_DHCP,
+                    .done=WIFI_MBOX_DONE,.dhcp_ms=4800};
+    snapshot16(&d,&w,start,0);
+    assert(d.issue==JOIN_OFFER17&&d.dhcp==4800&&!d.has_ip);
+    w.dhcp_phase17=1;
+    snapshot16(&d,&w,start,1);
+    assert(d.first_issue==JOIN_OFFER17&&d.issue==JOIN_ACK17&&d.retried);
+    w.dhcp_txerr17=NET_DHCP_QUEUE_MAX;
+    assert(issue17(&w)==JOIN_TX17);
+    w.result=WIFI_E_JOIN;w.link_up=1;
+    assert(issue17(&w)==JOIN_DOWN17);
+    w.result=WIFI_OK;w.done=0;
+    assert(issue17(&w)==JOIN_OK17);
     puts("PASS clock wrap, retry totals, concurrent DNS, scan preservation and failed checks");
     return 0;
 }

@@ -20,7 +20,7 @@ unsigned component9;
 extern int self_recover(int);
 extern unsigned latest10(unsigned);
 extern void load10(void);
-#define SELFVER 0x00100200u
+#define SELFVER 0x00100300u
 static unsigned on_sd12=SELFVER;
 void self_version12(unsigned v){on_sd12=v;}
 extern void db_load9(void);
@@ -672,7 +672,7 @@ static lv_res_t emu11(lv_obj_t*b){
  return select9(b);
 }
 void gui_launcher(void){
- lv_obj_t*w=page8("NX Boot    /    0.16.2",1);
+ lv_obj_t*w=page8("NX Boot    /    0.16.3",1);
  gui_set_back(advanced11);
  expert11=0;component9=0;read_versions();
  heading8(w,"选择要进入的系统","");
@@ -765,7 +765,7 @@ static void timings16(void){
   footer8(w,"连接详情只在本次开机时保留。");
   return;
  }
- const char*path=d->fallback?"已切换到常规连接":d->directed?"优先使用上次信道":
+ const char*path=d->retried?"已使用兼容重试":d->fallback?"已切换到常规连接":d->directed?"优先使用上次信道":
                   d->automatic?"自动连接":"手动连接";
  char note[132];
  s_printf(note,"%s    /    连接重试 %d 次    /    更新检查重试 %d 次",path,d->retried,d->catalog_retries);
@@ -776,7 +776,7 @@ static void timings16(void){
  duration16(w,0,0,"无线启动",d->radio,d->radio||d->linked);
  duration16(w,0,1,"关联网络",d->join,d->join||d->linked);
  duration16(w,0,2,"网络认证",d->auth,d->auth||d->keyed);
- duration16(w,0,3,"DHCP 获取地址",d->dhcp,d->has_ip);
+ duration16(w,0,3,"DHCP 获取地址",d->dhcp,d->has_ip||d->dhcp);
  duration16(w,0,4,"网关响应",d->gateway,d->gateway||d->synced);
  duration16(w,1,0,d->ntp_disabled?"NTP 已关闭":d->synced==2?"NTP 对时":"NTP 尝试",d->ntp,!d->ntp_disabled&&d->synced>=2);
  duration16(w,1,1,"DNS 等待",d->dns,d->steps&1);
@@ -784,7 +784,15 @@ static void timings16(void){
  duration16(w,1,3,"TLS 验证",d->tls,d->steps&4);
  duration16(w,1,4,"更新检查",d->catalog,d->catalog||d->verified);
  txt8(w,&gui_font_20,DIM8,"总用时从开始连接算起，含重试。各项用时只显示最后一次连接。",52,533);
- footer8(w,"更新检查已含 DNS、TCP 和 TLS 时间。DNS 可与对时同时进行。");
+ if(d->issue||d->first_issue){
+  static const char*stage[]={"已获取地址","无线启动失败","关联失败","认证失败","发送失败",
+          "未收到 DHCP OFFER","未收到 DHCP ACK","连接中断","网关或 DNS 不可用"};
+  char line[196];
+  const char*last=d->issue?stage[d->issue]:d->has_ip?stage[0]:"未完成";
+  if(d->retried)s_printf(line,"首次    %s     /     兼容重试    %s     /     发送失败 %d 次",stage[d->first_issue],last,d->tx_errors);
+  else s_printf(line,"%s     /     发送失败 %d 次",last,d->tx_errors);
+  footer8(w,line);
+ }else footer8(w,"更新检查已含 DNS、TCP 和 TLS 时间。DNS 可与对时同时进行。");
 }
 static lv_res_t show_timings16(lv_obj_t*b){(void)b;gui_show(timings16);return LV_RES_INV;}
 void gui_network13(void){

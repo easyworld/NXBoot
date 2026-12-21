@@ -104,6 +104,8 @@ static bool s_pick_ready;
 static int writes_by_join;
 static unsigned publishes;
 static unsigned now_us16(void){return 1234u;}
+static void read_channel16(void){}
+static void require_link16(void){}
 static void mbox_flush(void){publishes++;}
 static char s_log[200];
 static void lv_label_set_text(char*dst,const char*text){
@@ -341,7 +343,7 @@ static void upgrade(void){
  box.hint_used16=1;box.result=WIFI_E_JOIN;box.done=WIFI_MBOX_DONE;
  remember_after_join13();assert(retry_auto15()==1&&autoTry13);
  memset(&box,0,sizeof box);stage_auto();box.magic=WIFI_MBOX_MAGIC;
- assert(box.use_saved13);expect_hint(NULL,0);
+ assert(box.use_saved13&&box.compat_join17);expect_hint(NULL,0);
  observed(ap2,CH24);ack();box.tls_error=123;
  remember_after_join13();assert(write_count==3);
  begin_auto();expect_hint(ap2,CH24);matching(s1,p1);
@@ -400,11 +402,11 @@ static void hint_fields(void){
 }
 static void attempts(void){
  const unsigned cases[][4]={
-  /* result, detail, directed, expected: 0 stop, 1 retry once, 2 scan */
-  {WIFI_E_4WAY,1,0,1},{WIFI_E_4WAY,3,0,1},{WIFI_E_4WAY,2,0,2},
-  {WIFI_E_JOIN,0,0,2},{WIFI_E_PSK,0,0,2},{WIFI_OK,0,0,2},
+  /* result, detail, directed, expected: 0 stop, 1 retry once, 2 show choices */
+  {WIFI_E_4WAY,1,0,1},{WIFI_E_4WAY,3,0,1},{WIFI_E_4WAY,2,0,1},
+  {WIFI_E_JOIN,0,0,1},{WIFI_E_PSK,0,0,1},{WIFI_OK,0,0,1},
   {WIFI_E_JOIN,0,1,1},{WIFI_E_PSK,0,1,1},{WIFI_E_4WAY,2,1,1},
-  {WIFI_OK,0,1,2},{WIFI_E_IOCTL,0,1,0},{WIFI_E_NOLINK,0,0,0}
+  {WIFI_OK,0,1,1},{WIFI_E_IOCTL,0,1,0},{WIFI_E_NOLINK,0,0,0}
  };
  fresh();assert(profile_write_impl(s1,p1));
  for(unsigned i=0;i<sizeof cases/sizeof *cases;i++){
@@ -419,12 +421,33 @@ static void attempts(void){
  assert(retry_auto15()==0);
  box.ip_addr=0;box.join_req=0;assert(retry_auto15()==0);
  autoTry13=0;box.join_req=1;assert(retry_auto15()==0);
- puts("PASS only directed failures or temporary handshake timeouts retry once; no cold retry for DHCP, TLS or hardware");
+ puts("PASS saved association/auth/DHCP failures retry once, no manual, scan, TLS or hardware cold retry");
+}
+static void dhcp_recovery17(void){
+ /* Reproduce the device trace with a real NXW1 input, no known AP.
+  * Reaching KEYED is insufficient to save or discard a profile. */
+ fresh();original_profile();begin_auto();expect_hint(NULL,0);
+ assert(!box.compat_join17);
+ box.done=WIFI_MBOX_DONE;box.keyed=box.link_up=1;
+ box.net_step=WIFI_NET_DHCP;box.dhcp_ms=4800;
+ remember_after_join13();
+ assert(retry_auto15()==1&&write_count==1);
+ memset(&box,0,sizeof box);stage_auto();expect_hint(NULL,0);
+ assert(box.compat_join17&&box.use_saved13&&!strcmp(box.join_ssid,s1));
+ box.magic=WIFI_MBOX_MAGIC;box.done=WIFI_MBOX_DONE;ack();remember_after_join13();
+ assert(!retry_auto15()&&write_count==1);
+ begin_auto();assert(!box.compat_join17);
+ /* The second failure must show an explicit choice instead of scanning. */
+ assert(retry_auto15()==1);memset(&box,0,sizeof box);stage_auto();
+ assert(box.compat_join17&&retry_auto15()==2&&!autoTry13);
+ assert(!retry_auto15()&&write_count==1&&!memcmp(find_file(PROFILE13)->b,"NXW1",4));
+ begin_auto();fail_readback=1;stage_auto();assert(!autoTry13&&unreadable15);
+ puts("PASS old profile survives DHCP timeout, compatible recovery, failure choices and read error");
 }
 int main(void){
  setbuf(stdout,NULL);
  restart_before_finish();finish_paths();one_time();invalid_profile();write_failure();optout();attempts();
- hint_fields();upgrade();cache_guards();cache_faults();
+ hint_fields();upgrade();cache_guards();cache_faults();dhcp_recovery17();
  return 0;
 }
 '''
@@ -454,7 +477,7 @@ def main():
         'static void restart(void){reset_gui();read_prefs14();\n' + startup + '\n}',
         'static void stage_auto(void){\n' + auto + '\n}',
         'static void publish_lease(unsigned phase,unsigned ip){\n'
-        ' net_t s_net={.dhcp_phase=phase,.ip=ip,.dhcp_ms=225};\n' + publish + '\n}',
+        ' int psk=0;net_t s_net={.dhcp_phase=phase,.ip=ip,.dhcp_ms=225};\n' + publish + '\n}',
         CASES,
     ])
     with TemporaryDirectory(prefix='reconnect15-') as work:

@@ -735,7 +735,7 @@ static u8    *s_txbuf;            /* the frame body a TX post points at */
 
 /* The handshake's state, for the poll loop below. */
 static struct {
-    bool  have_m1, done, failed;
+    bool  have_m1, done, failed, tx_failed;
     /* The AP's first message lands while the link is still coming up,
      * before there is anywhere to transmit: what to send is decided
      * here and sent from the loop once the flow ring exists. */
@@ -863,7 +863,7 @@ static void scopy(volatile char *dst, const char *src, u32 cap)
 
 /* An EAPOL-Key frame: the fixed header, then the MIC computed over the
  * whole of it with the MIC field zeroed, as 12.7.2 has it. */
-static void eapol_send(u16 key_info, const u8 *nonce, const u8 *kdata,
+static bool eapol_send(u16 key_info, const u8 *nonce, const u8 *kdata,
                        u32 klen, bool mic)
 {
     u8 f[4 + 95 + 64];
@@ -887,8 +887,10 @@ static void eapol_send(u16 key_info, const u8 *nonce, const u8 *kdata,
         memcpy(k + 95, kdata, klen);
     if (mic)
         wpa_mic(s_hs.ptk, f, n, k + 77);
+    if (tx_frame(s_hs.bssid, f, n))
+        return false;
     W->tx_eapol++;
-    tx_frame(s_hs.bssid, f, n);
+    return true;
 }
 
 /* The RSN element message 2 carries must be the one the station put in
@@ -1157,14 +1159,23 @@ static void handle_event(const u8 *p, u32 len)
     }
 }
 
+static void complete_tx17(u32 pktid, u16 status)
+{
+    u32 slot = pktid - PKT_TX;
+    if (slot >= FLOWRING_DEPTH || !in_flight[slot])
+        return;
+    in_flight[slot] = false;
+    W->txdone++;
+    if (status && W->sw_sup && !s_keyed)
+        s_hs.tx_failed = true;
+}
+
 static void handle_msg(const u8 *m)
 {
     u32 pktid = get32(m + 4);
     switch (m[0]) {
     case MSG_TX_STATUS:
-        if(pktid-PKT_TX<FLOWRING_DEPTH && in_flight[pktid-PKT_TX]) {
-            in_flight[pktid-PKT_TX]=false; W->txdone++;
-        }
+        complete_tx17(pktid, get16(m + 8));
         break;
     case MSG_IOCTL_CMPLT:
         if (get16(m + 14) != s_trans_id) {
@@ -1435,7 +1446,7 @@ static void associate16(u32 nl, bool psk, bool sw_sup)
     memcpy(ssid + 4, W->join_ssid, nl);
     W->hint_used16 = W->connected_chanspec16 = 0;
     W->auth_ms16 = W->gateway_ms16 = 0;
-    bool directed = W->use_saved13 &&
+    bool directed = !W->compat_join17 && W->use_saved13 &&
                     valid_hint16(W->hint_bssid16, W->hint_chanspec16);
     u32 start = now_us16();
     W->radio_ms16 = (start - s_radio_start16) / 1000u;
@@ -1474,14 +1485,19 @@ static void associate16(u32 nl, bool psk, bool sw_sup)
         if (s_link_up) {
             if (!W->link_up) {
                 W->link_up = 1;
+                W->sw_sup = sw_sup ? 1 : 0;
                 W->join_ms = (s_link_us16 - start) / 1000u;
                 set_step(s_hs.have_m1 ? WIFI_ST_4WAY : WIFI_ST_LINKED);
             }
-            /* Software must answer the AP now. Only a firmware supplicant
-             * can emit KEYED without the host running the handshake. */
-            if (!psk || sw_sup || s_keyed)
+            if (sw_sup && s_hs.failed)
+                finish(WIFI_E_PSK, W->join_reason, "wrong passphrase");
+            /* The first attempt answers immediately. Only a cold retry
+             * reproduces the old SET_SSID polling window. The 15 seconds
+             * include association and never replace the software handshake. */
+            u32 elapsed = elapsed_ms16(start);
+            if (!psk || s_keyed || (sw_sup && (!W->compat_join17 || elapsed >= 15000u)))
                 return;
-            if (elapsed_ms16(start) >= 15000u) {
+            if (elapsed >= 15000u) {
                 W->auth_ms16 = elapsed_ms16(s_link_us16);
                 finish(WIFI_E_PSK, W->join_reason, "handshake did not finish");
             }
@@ -1499,6 +1515,30 @@ static void require_link16(void)
 {
     if (s_join_failed || !s_link_up)
         finish(WIFI_E_JOIN, W->join_reason, "Wi-Fi link dropped");
+}
+
+/* MSG_TX_POST and SET_KEY use separate rings. As in brcmfmac, drain
+ * pending 802.1X frames before installing the key. Up to this point
+ * nothing else can transmit. A late M2 completion cannot stand in for M4. */
+static void wait_eapol17(void)
+{
+    u32 start = now_us16();
+    do {
+        udelay(1000); /* retain the original minimum post-M4 interval */
+        poll_d2h();
+        hb();
+        require_link16();
+        if (s_hs.failed)
+            finish(WIFI_E_PSK, W->join_reason, "wrong passphrase");
+        if (s_hs.tx_failed || s_hs.m2_pending)
+            finish(WIFI_E_4WAY, 4, "WPA2 final frame failed");
+        u32 i = 0;
+        while (i < FLOWRING_DEPTH && !in_flight[i])
+            ++i;
+        if (i == FLOWRING_DEPTH)
+            return;
+    } while (elapsed_ms16(start) < 500u);
+    finish(WIFI_E_4WAY, 4, "WPA2 transmit timed out");
 }
 
 /* Optional, read-only and bounded. Never copy a hint into the result:
@@ -1916,7 +1956,6 @@ join:
          * on, then the four messages. The AP starts, so this is a poll
          * for its first one and then for the rest. */
         if (psk && sw_sup) {
-            W->sw_sup = 1;
             fetch_assoc_rsn();
             require_link16();
             memcpy(s_hs.bssid, (const void *)W->join_bssid, 6);
@@ -1930,20 +1969,25 @@ join:
                 require_link16();
                 if (s_hs.failed)
                     break;
+                if (s_hs.tx_failed)
+                    finish(WIFI_E_4WAY, 2, "WPA2 transmit failed");
                 /* Whatever the last frame asked for, now that there is
                  * a ring to answer on. */
                 if (s_hs.m2_pending) {
                     s_hs.m2_pending = false;
-                    eapol_send((u16)((W->m1_info & 7u) | KEY_INFO_PAIRWISE |
-                                     KEY_INFO_MIC),
-                               s_hs.snonce,
-                               s_rsn_len ? s_rsn : kRsnIe,
-                               s_rsn_len ? s_rsn_len : sizeof(kRsnIe), true);
+                    if (!eapol_send((u16)((W->m1_info & 7u) | KEY_INFO_PAIRWISE |
+                                           KEY_INFO_MIC),
+                                    s_hs.snonce,
+                                    s_rsn_len ? s_rsn : kRsnIe,
+                                    s_rsn_len ? s_rsn_len : sizeof(kRsnIe), true))
+                        finish(WIFI_E_4WAY, 2, "cannot queue WPA2 response");
                 } else if (s_hs.m4_pending) {
                     s_hs.m4_pending = false;
-                    eapol_send((u16)((W->m1_info & 7u) | KEY_INFO_PAIRWISE |
-                                     KEY_INFO_MIC | KEY_INFO_SECURE),
-                               0, 0, 0, true);
+                    if (!eapol_send((u16)((W->m1_info & 7u) | KEY_INFO_PAIRWISE |
+                                           KEY_INFO_MIC | KEY_INFO_SECURE),
+                                    0, 0, 0, true))
+                        finish(WIFI_E_4WAY, 4, "cannot queue final WPA2 frame");
+                    wait_eapol17();
                     s_hs.done = true;
                     break;
                 }
@@ -2010,22 +2054,27 @@ join:
             net_init(&s_net, &io, (const u8 *)W->mac, PING_TARGET);
             W->ping_target = PING_TARGET;
             s_net_up = true;
-            /* Overlap optional channel readback with the first DHCP OFFER. */
-            (void)net_poll(&s_net);
-            if (psk)
-                read_channel16();
+            /* Drain pending RX before the first DISCOVER. No optional
+             * control commands may interrupt the DHCP exchange. */
             for (t = 0; net_ms(0) < NET_LIMIT_MS; t++) {
                 poll_d2h();
                 require_link16();
                 int st = net_poll(&s_net);
+                W->dhcp_phase17 = s_net.dhcp_phase;
+                W->dhcp_txerr17 = s_net.dhcp_txerr;
                 /* An OFFER contains a proposed address. Publish only the ACK.
                  * BPMP must see it before a slow gateway, DNS or TLS lookup. */
                 if (net_bound15(&s_net) && !W->ip_addr) {
                     W->lease_us16 = now_us16();
+                    /* Record the ACK before optional readback (100 ms max).
+                     * Publish the AP hint and address together for BPMP. */
+                    if (psk && !W->compat_join17)
+                        read_channel16();
                     W->ip_addr = s_net.ip;
                     W->dhcp_ms = s_net.dhcp_ms;
                     W->net_step = WIFI_NET_BOUND;
                     mbox_flush();
+                    require_link16();
                 } else if (!W->ip_addr) {
                     W->net_step = WIFI_NET_DHCP;
                 }

@@ -39,6 +39,7 @@ typedef unsigned int       net_u32;
 #define NET_PING     4
 #define NET_REACHED  5
 #define NET_FAILED   6
+#define NET_DHCP_QUEUE_MAX 20u
 
 #define NET_ETH_IP   0x0800u
 #define NET_ETH_ARP  0x0806u
@@ -62,6 +63,7 @@ typedef struct {
     net_u32  xid, server_id;
     net_u32  ip, mask, gw, dns;
     net_u32  dhcp_t0, dhcp_ms;
+    net_u32  dhcp_txerr;           /* local queue failures, not wire retries */
     int      dhcp_phase;           /* 0 discover, 1 offered, 2 bound */
 
     /* ARP for the gateway */

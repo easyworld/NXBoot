@@ -15,6 +15,7 @@
 
 #define RETRY_MS        1200u
 #define TRIES_MAX       4u
+#define DHCP_QUEUE_MS   25u
 #define PINGS           4u
 #define PING_WAIT_MS    1000u
 
@@ -317,12 +318,23 @@ int net_poll(net_t *n)
         if (now < n->t_next)
             break;
         if (n->tries >= TRIES_MAX) {
+            n->dhcp_ms = now - n->dhcp_t0;
             fail(n, n->dhcp_phase ? "no DHCP ack" : "no DHCP offer");
             break;
         }
         n->tries++;
         n->t_next = now + RETRY_MS;
-        (void)send_dhcp(n, n->dhcp_phase ? DHCP_REQUEST : DHCP_DISCOVER);
+        /* A busy local ring has sent nothing. Give it a short, bounded
+         * drain window without charging the DHCP server's retry budget.
+         * Successful tx can synchronously deliver a reply in host tests. */
+        if (send_dhcp(n, n->dhcp_phase ? DHCP_REQUEST : DHCP_DISCOVER)) {
+            n->tries--;
+            n->t_next = now + DHCP_QUEUE_MS;
+            if (++n->dhcp_txerr >= NET_DHCP_QUEUE_MAX) {
+                n->dhcp_ms = now - n->dhcp_t0;
+                fail(n, "DHCP send queue unavailable");
+            }
+        }
         break;
 
     case NET_BOUND:

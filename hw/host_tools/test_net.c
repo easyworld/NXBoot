@@ -36,6 +36,7 @@ typedef struct {
     int      arp_seen, discover_seen, request_seen, echo_seen;
     int      ack_fault;
     int      drop_offer;               /* make the first discover go missing */
+    int      busy_discover, busy_request, drop_all_offers;
     int      no_echo;                  /* a gateway that routes nowhere */
     int      no_gw_option;             /* a lease with no router in it */
 } world_t;
@@ -175,11 +176,14 @@ static int w_tx(void *ctx, const net_u8 *dst, net_u16 et,
             o += 2u + bp[o + 1];
         }
         if (kind == 1) {
+            if (w->busy_discover) { w->busy_discover--; return -1; }
             w->discover_seen++;
+            if (w->drop_all_offers) return 0;
             if (w->drop_offer && w->discover_seen == 1)
                 return 0;
             answer_dhcp(w, bp, 2);
         } else if (kind == 3) {
+            if (w->busy_request) { w->busy_request--; return -1; }
             w->request_seen++;
             answer_dhcp(w, bp, 5);
         }
@@ -237,6 +241,27 @@ int main(void)
     st = run(&w, &n, 20000);
     CHECK(st == NET_REACHED && w.discover_seen == 2,
           "a lost discover is sent again");
+
+    memset(&w, 0, sizeof(w));
+    w.busy_discover = 2; w.busy_request = 3;
+    st = run(&w, &n, 20000);
+    CHECK(st == NET_REACHED && w.discover_seen == 1 && w.request_seen == 1 &&
+          n.dhcp_txerr == 5 && n.dhcp_ms < 300,
+          "local queue backpressure does not exhaust DHCP retries");
+
+    memset(&w, 0, sizeof(w));
+    w.busy_discover = 100;
+    st = run(&w, &n, 20000);
+    CHECK(st == NET_FAILED && !net_bound15(&n) && !w.discover_seen &&
+          n.dhcp_txerr == 20 && n.dhcp_ms <= 600 && strstr(n.why,"queue"),
+          "permanently busy TX fails promptly and never creates a lease");
+
+    memset(&w, 0, sizeof(w));
+    w.drop_all_offers = 1;
+    st = run(&w, &n, 20000);
+    CHECK(st == NET_FAILED && !n.dhcp_phase && !n.dhcp_txerr && !net_bound15(&n) &&
+          w.discover_seen == 4 && n.dhcp_ms == 4800 && strstr(n.why,"offer"),
+          "no OFFER records the 4.8 second wait separately from local TX failure");
 
     memset(&w, 0, sizeof(w));
     w.no_echo = 1;

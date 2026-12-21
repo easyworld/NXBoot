@@ -251,6 +251,8 @@ typedef struct {
     volatile unsigned hint_used16, connected_chanspec16, radio_ms16, auth_ms16, gateway_ms16;
     volatile unsigned catalog_steps16; /* DNS, TCP, TLS entered (bits 0..2) */
     volatile unsigned lease_us16, verified_us16; /* shared TIMERUS snapshots */
+    unsigned compat_join17; /* One cold retry without the optional AP/channel operations. */
+    volatile unsigned dhcp_phase17, dhcp_txerr17; /* 0 discover, 1 offered, 2 bound; local queue errors */
 } wifi_mbox_t;
 #define WIFI_TEST_SOURCE 5u
 #define WIFI_BATCH 4u
@@ -262,7 +264,7 @@ typedef struct {
  * written, and held there so a field added on one side only fails the
  * build rather than reading the other side's data. */
 _Static_assert(sizeof(wifi_bss_t) == 48, "wifi_bss_t layout");
-_Static_assert(sizeof(wifi_mbox_t) == 13112, "wifi_mbox_t layout");
+_Static_assert(sizeof(wifi_mbox_t) == 13124, "wifi_mbox_t layout");
 _Static_assert(__builtin_offsetof(wifi_mbox_t, in_magic) == 7016,
                "wifi_mbox_t layout");
 _Static_assert(sizeof(wifi_mbox_t) <= 0x10000, "wifi_mbox_t past its 64 KiB");

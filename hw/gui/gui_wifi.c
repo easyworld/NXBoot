@@ -300,13 +300,10 @@ static void remember_after_join13(void){
 static int retry_auto15(void){
     if(!autoTry13||!W->join_req||W->ip_addr)return 0;
     unsigned result=W->result;
-    /* Only the directed attempt and transient handshake timeouts warrant
-     * a cold retry. DHCP already retransmits. A hardware error stays visible. */
+    /* A DHCP timeout also needs a clean radio association. Repeating a
+     * DHCP packet on the same stalled link won't recover that case. */
     if(result!=WIFI_OK&&result!=WIFI_E_JOIN&&result!=WIFI_E_PSK&&result!=WIFI_E_4WAY)return 0;
-    int timeout=result==WIFI_E_4WAY&&(W->detail==1||W->detail==3);
-    if(!retry15&&((W->hint_used16&&result!=WIFI_OK)||timeout)){
-        retry15=1;return 1;
-    }
+    if(!retry15){retry15=1;return 1;}
     autoTry13=0;afterAuto13=1;return 2;
 }
 static const char*join_status15(void){
@@ -1273,6 +1270,39 @@ static void _abort_card(const char*reason)
     lv_label_set_text(s_cx_note,reason);
 }
 
+static void restart_radio17(void){
+    _cx_close();
+    if(s_chip_up){wifi_chip_stop();s_chip_up=false;_off_sync();}
+    _run();
+}
+
+static lv_res_t choose_after17(lv_obj_t*btn,const char*text){
+    int again=!strcmp(text,"重试"),pick=!strcmp(text,"选择网络");
+    gui_mbox_close(btn);
+    if(!again&&!pick){gui_back();return LV_RES_INV;}
+    retry15=0;autoTry13=again;afterAuto13=pick;
+    restart_radio17();
+    return LV_RES_INV;
+}
+
+static void explain_join17(void){
+    static const char*buttons[]={"\221重试","\221选择网络","\221返回",""};
+    const char*why;
+    switch(last_wifi16.issue){
+    case JOIN_OFFER17: why="未收到路由器分配的地址。";break;
+    case JOIN_ACK17: why="未收到路由器的地址确认。";break;
+    case JOIN_TX17: why="无法发送网络请求。";break;
+    case JOIN_AUTH17: why="网络认证失败，请检查密码。";break;
+    case JOIN_DOWN17: why="获取地址前连接已断开。";break;
+    default: why="未能连接，请检查 Wi-Fi 信号。";break;
+    }
+    char note[180];
+    s_printf(note,"自动连接失败\n%s\n已保留原网络设置。",why);
+    _cx_update();
+    lv_group_focus_freeze(gui_group(),false);
+    gui_mbox(note,buttons,choose_after17);
+}
+
 static void _finish(void)
 {
     bpmp_mmu_maintenance(BPMP_MMU_MAINT_CLN_INV_WAY, false);
@@ -1330,12 +1360,9 @@ static void _finish(void)
     _stop();
     memset((void*)W->join_psk,0,sizeof W->join_psk);
     memset(s_pick_psk,0,sizeof s_pick_psk);
-    if(retry_auto15()){
-        _cx_close();
-        if(s_chip_up){wifi_chip_stop();s_chip_up=false;_off_sync();}
-        _run();
-        return;
-    }
+    int action17=retry_auto15();
+    if(action17==1){restart_radio17();return;}
+    if(action17==2){explain_join17();return;}
     if(!W->join_req&&unreadable15&&W->result==WIFI_OK){
         lv_label_set_text(s_log,"旧网络记录不可用。\n\n请到高级选项中的网络与时间，忘记旧网络后重新连接。\n\n也可选择仅本次连接。");
     }
@@ -1488,8 +1515,9 @@ static void _run(void)
             W->join_req=1;W->use_saved13=1;
             memcpy((void*)W->join_ssid,net.ssid,33);
             memcpy((void*)W->saved_psk13,net.psk,32);
-            if(!retry15)load_hint16(&net);
-        }else autoTry13=0;
+            W->compat_join17=!!retry15;
+            if(!W->compat_join17)load_hint16(&net);
+        }else{autoTry13=0;unreadable15=1;}
         crypto_wipe(&net,sizeof net);
     }else if (s_pick_ready) {
         W->join_req = 1;
@@ -1530,7 +1558,7 @@ static void _run(void)
             "#" GUI_HEX_ACCENT " " ICON_WIFI "#  正在连接...");
         char safe[40];_sanitize(safe,(const char*)W->join_ssid,32);
         _cx_open(safe,W->use_saved13||W->join_psk[0]!=0);
-        if(autoTry13)lv_label_set_text(s_cx_note,retry15?"正在重试已记住的 Wi-Fi...":"正在连接已记住的 Wi-Fi...");
+        if(autoTry13)lv_label_set_text(s_cx_note,retry15?"正在使用兼容模式重试，请稍候。":"正在连接已记住的 Wi-Fi...");
     } else {
         for (u32 r = 0; r < ROWS_MAX; r++)
             gui_hide(s_row[r], true);
