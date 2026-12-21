@@ -2,7 +2,14 @@
 #define LWIP_SOCKET 0
 #define LWIP_NETCONN 0
 #define LWIP_DNS 1
-#define DNS_TABLE_SIZE 10
+/* Our lwIP resolver scans dns_table up to DNS_MAX_REQUESTS on PCB cleanup. */
+#define DNS_TABLE_SIZE 14
+#define DNS_MAX_REQUESTS DNS_TABLE_SIZE
+/* Parallel time queries and catalog DNS share a cold resolver/gateway.
+ * The single-packet default replaces earlier queries while resolving ARP. */
+#define ARP_QUEUEING 1
+#define ARP_QUEUE_LEN 5
+#define MEMP_NUM_ARP_QUEUE 8
 #define MEMP_NUM_UDP_PCB 14
 #define LWIP_IPV6 0
 #define LWIP_STATS 0

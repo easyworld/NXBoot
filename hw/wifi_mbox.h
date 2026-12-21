@@ -243,6 +243,14 @@ typedef struct {
     char source_url[192], source_token[97];
     unsigned fallback_github, connect_timeout, retry_count, ntp_disabled;
     volatile unsigned used_fallback;
+    /* Per-attempt timing counters in ms. Only trust AP hints after a new join. */
+    unsigned recent_time16;
+    volatile unsigned ntp_ms16, dns_ms16, tcp_ms16, tls_ms16, catalog_ms16, catalog_retries16;
+    unsigned hint_chanspec16;
+    unsigned char hint_bssid16[8];
+    volatile unsigned hint_used16, connected_chanspec16, radio_ms16, auth_ms16, gateway_ms16;
+    volatile unsigned catalog_steps16; /* DNS, TCP, TLS entered (bits 0..2) */
+    volatile unsigned lease_us16, verified_us16; /* shared TIMERUS snapshots */
 } wifi_mbox_t;
 #define WIFI_TEST_SOURCE 5u
 #define WIFI_BATCH 4u
@@ -254,10 +262,41 @@ typedef struct {
  * written, and held there so a field added on one side only fails the
  * build rather than reading the other side's data. */
 _Static_assert(sizeof(wifi_bss_t) == 48, "wifi_bss_t layout");
-_Static_assert(sizeof(wifi_mbox_t) == 13040, "wifi_mbox_t layout");
+_Static_assert(sizeof(wifi_mbox_t) == 13112, "wifi_mbox_t layout");
 _Static_assert(__builtin_offsetof(wifi_mbox_t, in_magic) == 7016,
                "wifi_mbox_t layout");
 _Static_assert(sizeof(wifi_mbox_t) <= 0x10000, "wifi_mbox_t past its 64 KiB");
+
+/* Both sides accept the same optional CYW4356 11ac channel hint. This is
+ * only a filter for a normal join, never a country or channel override.
+ * The low byte is the centre channel, not necessarily the primary one. */
+static inline int valid_hint16(const unsigned char *bssid, unsigned chanspec)
+{
+    if (!bssid || (bssid[0] & 1) ||
+        !(bssid[0] | bssid[1] | bssid[2] | bssid[3] | bssid[4] | bssid[5]))
+        return 0;
+    unsigned band = chanspec & 0xC000, bw = (chanspec >> 11) & 7;
+    if (chanspec > 0xFFFF || bw < 2 || bw > 5)
+        return 0;
+    unsigned count = 1u << (bw - 2); /* contiguous 20 MHz subchannels */
+    unsigned ch = chanspec & 255, span = 2 * (count - 1);
+    if (((chanspec >> 8) & 7) >= count || ch <= span)
+        return 0;
+    if (band == 0)
+        return (count == 1 && ch <= 14) || (count == 2 && ch <= 11);
+    if (band != 0xC000)
+        return 0;
+    unsigned lo = ch - span, hi = ch + span, base;
+    if (lo >= 36 && hi <= 64)
+        base = 36;
+    else if (lo >= 100 && hi <= 144)
+        base = 100;
+    else if (lo >= 149 && hi <= 177)
+        base = 149;
+    else
+        return 0;
+    return ((lo - base) & (4 * count - 1)) == 0; /* aligned channel block */
+}
 
 #endif /* __ASSEMBLER__ */
 #endif /* WIFI_MBOX_H */

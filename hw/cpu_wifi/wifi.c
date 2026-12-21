@@ -39,7 +39,9 @@
 #include <stdbool.h>
 
 #define CPU_STUB_THEN wifi_main
+#define cpu_stub_main wifi_pcie_main16
 #include "../cpu_stub/stub.c"
+#undef cpu_stub_main
 #include "../wifi_mbox.h"
 #include "net.h"
 #include "wpa.h"
@@ -55,6 +57,20 @@ typedef unsigned short     u16;
 typedef unsigned int       u32;
 typedef unsigned long long u64;
 typedef short              s16;
+
+/* TIMERUS is shared by the Tegra cores. Subtract before converting to ms
+ * so each short interval also works across a 32-bit counter wrap. */
+static u32 now_us16(void) { return rd32(TIMERUS_CNTR_1US); }
+static u32 elapsed_ms16(u32 start) { return (now_us16() - start) / 1000u; }
+static u32 s_radio_start16;
+
+/* wifi.S enters here. Include PCIe training in the radio measurement,
+ * leaving the standalone diagnostic stub unchanged. */
+void cpu_stub_main(void)
+{
+    s_radio_start16 = now_us16();
+    wifi_pcie_main16();
+}
 
 /* ---- the few libc functions the compiler may emit calls to ------------ */
 
@@ -685,6 +701,9 @@ static bool post_rx_buf(u32 pktid, u8 *buf)
  * CPU0 image does not carry.
  */
 static void poll_d2h(void);      /* the rings, which the handshake drives */
+static bool s_link_up, s_keyed, s_join_failed;
+static bool s_peer_changed16;
+static u32 s_link_us16;
 
 #define ETHERTYPE_EAPOL   0x888Eu
 #define EAPOL_KEY         3u
@@ -768,8 +787,11 @@ static int flowring_create(const u8 *bssid)
     put32(it + 36, 0);
     ring_commit(cr);
 
-    for (u32 t = 0; t < 2000 && !s_txring_up; t++) {
+    u32 start = now_us16();
+    for (u32 t = 0; elapsed_ms16(start) < 2000; t++) {
         poll_d2h();
+        if (s_txring_up || s_join_failed)
+            break;
         udelay(1000);
         if (!(t & 15))
             hb();
@@ -819,14 +841,14 @@ static int tx_frame(const u8 *dst, const u8 *body, u32 len)
 #define PING_TARGET   0x08080808u      /* 8.8.8.8 */
 #define NET_LIMIT_MS  15000u
 
-static u32 s_net_ms;                   /* the stack's own clock */
+static u32 s_net_start16;
 
 static int net_tx(void *ctx, const u8 *dst, u16 et, const u8 *body, u32 len)
 {
     (void)ctx;
     return tx_frame_et(dst, et, body, len);
 }
-static u32 net_ms(void *ctx)  { (void)ctx; return s_net_ms; }
+static u32 net_ms(void *ctx)  { (void)ctx; return elapsed_ms16(s_net_start16); }
 static u32 net_rnd(void *ctx) { (void)ctx; return prand(); }
 
 /* The mailbox's own strings are fixed arrays, so this is the one copy
@@ -1039,8 +1061,6 @@ static void bss_add(const u8 *b, u32 len)
 #define E_FLAG_LINK      1u
 #define WLC_SUP_KEYED    6u   /* the supplicant finished the handshake    */
 
-static bool s_link_up, s_keyed, s_join_failed;
-
 static void handle_event(const u8 *p, u32 len)
 {
     /* ether header, brcm header (OUI 00:10:18, user subtype 1), event. */
@@ -1067,9 +1087,23 @@ static void handle_event(const u8 *p, u32 len)
         return;
     case E_LINK:
         if (flags & E_FLAG_LINK) {
-            s_link_up = true;
-            for (int i = 0; i < 6; i++)
+            if (status != E_STATUS_SUCCESS) {
+                s_join_failed = true;
+                W->join_reason = reason;
+                return;
+            }
+            if (!s_link_up)
+                s_link_us16 = now_us16();
+            for (int i = 0; i < 6; i++) {
+                /* A mesh AP can change while the optional channel query
+                 * is in flight. Never save a channel for the wrong peer. */
+                if (s_link_up && W->join_bssid[i] != p[48 + i]) {
+                    s_peer_changed16 = true;
+                    W->connected_chanspec16 = 0;
+                }
                 W->join_bssid[i] = p[48 + i];
+            }
+            s_link_up = true;
             /* The pairwise key is derived over this address, and the
              * AP's first key frame can arrive in the same breath as the
              * link event - so take it here, not when the join loop gets
@@ -1249,7 +1283,7 @@ static void poll_d2h(void)
 
 /* One ioctl: `len` bytes of buf out, up to `len` back into it. 0 is
  * success, -1 no completion, >0 the firmware's error. */
-static int ioctl(u32 cmd, u8 *buf, u32 len)
+static int ioctl_wait16(u32 cmd, u8 *buf, u32 len, u32 timeout_ms)
 {
     ring_t *rg = &s_ring[RING_CTRL_SUBMIT];
     u8 *it = ring_reserve(rg);
@@ -1269,7 +1303,8 @@ static int ioctl(u32 cmd, u8 *buf, u32 len)
     s_ioctl.done = false;
     ring_commit(rg);
 
-    for (u32 t = 0; t < 2000 && !s_ioctl.done; t++) {
+    u32 start = now_us16();
+    for (u32 t = 0; elapsed_ms16(start) < timeout_ms; t++) {
         poll_d2h();
         if (s_ioctl.done)
             break;
@@ -1288,6 +1323,11 @@ static int ioctl(u32 cmd, u8 *buf, u32 len)
     W->fwerr = s_ioctl.status;
     /* The firmware's error codes are negative (BCME_*); report the size. */
     return s_ioctl.status < 0 ? -s_ioctl.status : s_ioctl.status;
+}
+
+static int ioctl(u32 cmd, u8 *buf, u32 len)
+{
+    return ioctl_wait16(cmd, buf, len, 2000u);
 }
 
 static u8 s_iov[1536];
@@ -1374,6 +1414,104 @@ static void __attribute__((noreturn)) finish(u32 result, u32 detail,
     __asm__ volatile("dsb sy" ::: "memory");
     for (;;)
         __asm__ volatile("wfe");
+}
+
+/* ---- association ---------------------------------------------------- */
+
+/* Like brcmfmac's channel_to_chanspec(), scan the primary 20 MHz channel.
+ * The connected "chanspec" iovar can name a wider channel by its centre
+ * and sideband. valid_hint16() checked the bounds before this conversion. */
+static u16 primary20_16(u32 cs)
+{
+    u32 count = 1u << (((cs >> 11) & 7u) - 2);
+    u32 primary = (cs & 255u) - 2 * (count - 1) + 4 * ((cs >> 8) & 7u);
+    return (u16)((cs & 0xc000u) | 0x1000u | primary);
+}
+
+static void associate16(u32 nl, bool psk, bool sw_sup)
+{
+    u8 ssid[36] = {0};
+    put32(ssid, nl);
+    memcpy(ssid + 4, W->join_ssid, nl);
+    W->hint_used16 = W->connected_chanspec16 = 0;
+    W->auth_ms16 = W->gateway_ms16 = 0;
+    bool directed = W->use_saved13 &&
+                    valid_hint16(W->hint_bssid16, W->hint_chanspec16);
+    u32 start = now_us16();
+    W->radio_ms16 = (start - s_radio_start16) / 1000u;
+    if (directed) {
+        /* Linux brcmfmac/fwil_types.h: brcmf_join_params, including
+         * the alignment of the LE32 count and two trailing pad bytes. */
+        u8 join[52] = {0};
+        memcpy(join, ssid, sizeof(ssid));
+        memcpy(join + 36, W->hint_bssid16, 6);
+        put32(join + 44, 1);
+        put16(join + 48, primary20_16(W->hint_chanspec16));
+        W->hint_used16 = 1;
+        int rc = ioctl(C_SET_SSID, join, sizeof(join));
+        /* Retry here only on a definite synchronous rejection. A missing
+         * completion or asynchronous events require a fresh CPU/radio run
+         * without the hint, so late events cannot satisfy the new join. */
+        if (rc < 0 || (rc && (s_link_up || s_join_failed || s_keyed || s_hs.have_m1)))
+            finish(WIFI_E_JOIN, W->join_reason, "retry without saved channel");
+        if (rc) {
+            W->hint_used16 = 0;
+            directed = false;
+        }
+    }
+    if (!directed) {
+        int rc = ioctl(C_SET_SSID, ssid, sizeof(ssid));
+        if (rc)
+            finish(rc < 0 ? WIFI_E_IOCTL : WIFI_E_FWERR, (u32)rc,
+                   "the firmware refused the join");
+    }
+
+    for (u32 t = 0; ; t++) {
+        poll_d2h();
+        /* A deauth or rejection can follow LINK/KEYED in this batch. */
+        if (s_join_failed)
+            finish(WIFI_E_JOIN, W->join_reason, "the network refused us");
+        if (s_link_up) {
+            if (!W->link_up) {
+                W->link_up = 1;
+                W->join_ms = (s_link_us16 - start) / 1000u;
+                set_step(s_hs.have_m1 ? WIFI_ST_4WAY : WIFI_ST_LINKED);
+            }
+            /* Software must answer the AP now. Only a firmware supplicant
+             * can emit KEYED without the host running the handshake. */
+            if (!psk || sw_sup || s_keyed)
+                return;
+            if (elapsed_ms16(start) >= 15000u) {
+                W->auth_ms16 = elapsed_ms16(s_link_us16);
+                finish(WIFI_E_PSK, W->join_reason, "handshake did not finish");
+            }
+        } else if (elapsed_ms16(start) >= (directed ? 2500u : 15000u)) {
+            W->join_ms = elapsed_ms16(start);
+            finish(WIFI_E_JOIN, W->join_ms, "no link to that network");
+        }
+        udelay(1000);
+        if (!(t & 15))
+            hb();
+    }
+}
+
+static void require_link16(void)
+{
+    if (s_join_failed || !s_link_up)
+        finish(WIFI_E_JOIN, W->join_reason, "Wi-Fi link dropped");
+}
+
+/* Optional, read-only and bounded. Never copy a hint into the result:
+ * a router may have moved us to a different channel or AP. */
+static void read_channel16(void)
+{
+    u8 query[] = "chanspec";
+    if (ioctl_wait16(C_GET_VAR, query, sizeof(query), 100u) ||
+        s_ioctl.len < 4 || s_ioctl.pktid - PKT_IOCTLRESP >= N_IOCTLRESP)
+        return;
+    u32 raw = get32(query);
+    if (!s_peer_changed16 && valid_hint16(W->join_bssid, raw))
+        W->connected_chanspec16 = raw;
 }
 
 /* ---- the run -------------------------------------------------------- */
@@ -1772,47 +1910,26 @@ join:
         (void)cmd_int(C_SET_AUTH, 0);           /* open system */
         (void)cmd_int(C_SET_INFRA, 1);
 
-        u8 j[36];
-        memset(j, 0, sizeof(j));
-        put32(j, nl);
-        memcpy(j + 4, (const void *)W->join_ssid, nl);
-        r = ioctl(C_SET_SSID, j, sizeof(j));
-        if (r)
-            finish(r < 0 ? WIFI_E_IOCTL : WIFI_E_FWERR, (u32)r,
-                   "the firmware refused the join");
-
-        for (t = 0; t < 15000 && !s_join_failed; t++) {
-            poll_d2h();
-            if (s_link_up) {
-                if (!W->link_up) {
-                    W->link_up = 1;
-                    W->join_ms = t;
-                    set_step(WIFI_ST_LINKED);
-                }
-                if (!psk || s_keyed)
-                    break;
-            }
-            udelay(1000);
-            if (!(t & 15))
-                hb();
-        }
-        W->keyed = s_keyed ? 1 : 0;
-        if (!W->link_up)
-            finish(WIFI_E_JOIN, W->join_reason ? W->join_reason : (u32)t,
-                   s_join_failed ? "the network refused us" :
-                                   "no link to that network");
+        associate16(nl, psk, sw_sup);
 
         /* Associated, and the key is ours to agree: a flow ring to talk
          * on, then the four messages. The AP starts, so this is a poll
          * for its first one and then for the rest. */
-        if (psk && !s_keyed && sw_sup) {
+        if (psk && sw_sup) {
             W->sw_sup = 1;
             fetch_assoc_rsn();
+            require_link16();
             memcpy(s_hs.bssid, (const void *)W->join_bssid, 6);
-            if (flowring_create(s_hs.bssid))
+            r = flowring_create(s_hs.bssid);
+            require_link16();
+            if (r)
                 finish(WIFI_E_4WAY, 0, "no flow ring to the AP");
-            for (t = 0; t < 8000 && !s_hs.done && !s_hs.failed; t++) {
+            u32 wait_start = now_us16();
+            for (t = 0; elapsed_ms16(wait_start) < 8000u && !s_hs.failed; t++) {
                 poll_d2h();
+                require_link16();
+                if (s_hs.failed)
+                    break;
                 /* Whatever the last frame asked for, now that there is
                  * a ring to answer on. */
                 if (s_hs.m2_pending) {
@@ -1828,12 +1945,13 @@ join:
                                      KEY_INFO_MIC | KEY_INFO_SECURE),
                                0, 0, 0, true);
                     s_hs.done = true;
+                    break;
                 }
                 udelay(1000);
                 if (!(t & 15))
                     hb();
             }
-            W->join_ms += t;
+            W->auth_ms16 = elapsed_ms16(s_link_us16);
             if (s_hs.failed)
                 finish(WIFI_E_PSK, W->join_reason, "wrong passphrase");
             if (!s_hs.done)
@@ -1858,13 +1976,17 @@ join:
             put32(key + 116, 0);                    /* pairwise          */
             memcpy(key + 156, s_hs.bssid, 6);       /* ea: the AP        */
             r = ioctl(C_SET_KEY, key, sizeof(key));
+            require_link16();
+            if (s_hs.failed)
+                finish(WIFI_E_PSK, W->join_reason, "wrong passphrase");
             if (r)
                 finish(r < 0 ? WIFI_E_IOCTL : WIFI_E_FWERR, (u32)r,
                        "the key would not install");
             s_keyed = true;
-            W->keyed = 1;
-        } else if (psk && !s_keyed) {
-            finish(WIFI_E_PSK, W->join_reason, "handshake did not finish");
+        }
+        if (psk) {
+            W->auth_ms16 = elapsed_ms16(s_link_us16);
+            W->keyed = s_keyed ? 1 : 0;
         }
 
         /* ---- the network itself ------------------------------------
@@ -1877,22 +1999,29 @@ join:
             /* An open network never needed a ring until now. */
             memcpy(s_hs.bssid, (const void *)W->join_bssid, 6);
             (void)flowring_create(s_hs.bssid);
+            require_link16();
         }
         if (!s_txring_up) {
             W->net_step = WIFI_NET_IDLE;
             scopy(W->net_why, "no flow ring to send on", sizeof(W->net_why));
         } else {
             static const net_io_t io = { net_tx, net_ms, net_rnd, 0 };
-            s_net_ms = 0;
+            s_net_start16 = now_us16();
             net_init(&s_net, &io, (const u8 *)W->mac, PING_TARGET);
             W->ping_target = PING_TARGET;
             s_net_up = true;
-            for (t = 0; t < NET_LIMIT_MS; t++) {
+            /* Overlap optional channel readback with the first DHCP OFFER. */
+            (void)net_poll(&s_net);
+            if (psk)
+                read_channel16();
+            for (t = 0; net_ms(0) < NET_LIMIT_MS; t++) {
                 poll_d2h();
+                require_link16();
                 int st = net_poll(&s_net);
                 /* An OFFER contains a proposed address. Publish only the ACK.
                  * BPMP must see it before a slow gateway, DNS or TLS lookup. */
                 if (net_bound15(&s_net) && !W->ip_addr) {
+                    W->lease_us16 = now_us16();
                     W->ip_addr = s_net.ip;
                     W->dhcp_ms = s_net.dhcp_ms;
                     W->net_step = WIFI_NET_BOUND;
@@ -1900,10 +2029,12 @@ join:
                 } else if (!W->ip_addr) {
                     W->net_step = WIFI_NET_DHCP;
                 }
-                if ((W->ip_addr && s_net.gw_known) || st == NET_FAILED)
+                if ((W->ip_addr && s_net.gw_known) || st == NET_FAILED) {
+                    if (W->ip_addr && s_net.gw_known)
+                        W->gateway_ms16 = net_ms(0) - s_net.dhcp_t0 - s_net.dhcp_ms;
                     break;
+                }
                 udelay(1000);
-                s_net_ms++;
                 if (!(t & 15))
                     hb();
             }
@@ -1922,6 +2053,7 @@ join:
                 downloading=true;
                 int ok=download(&s_net);
                 downloading=false;
+                require_link16();
                 if (ok) W->net_step=WIFI_NET_REACHED;
                 else scopy(W->net_why,"Download failed - see code",sizeof W->net_why);
             } else
@@ -1932,5 +2064,13 @@ join:
 
     finish(WIFI_OK, 0, "");
 }
-void radio_poll(void){poll_d2h();hb();}
+void radio_poll(void)
+{
+    poll_d2h();
+    /* Let the downloader unwind TLS and clear its token before finish().
+     * A TCP retry cannot restore an association which has gone away. */
+    if (s_join_failed || !s_link_up)
+        W->result = WIFI_E_JOIN;
+    hb();
+}
 int radio_send(const u8 *dst,u16 et,const u8 *body,u32 n){return tx_frame_et(dst,et,body,n);}

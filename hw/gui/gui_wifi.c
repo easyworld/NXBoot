@@ -30,6 +30,7 @@
 #include "../dbgcfg.h"
 #include "gui_wlanfw.h"
 #include "../wifi_mbox.h"
+#include "wifi_timing16.h"
 
 #ifdef HAVE_CPU_WIFI
 extern const unsigned char cpu_wifi_bin[];
@@ -68,6 +69,8 @@ static bool      s_cx_up, s_cx_psk, s_cx_ran;
 static lv_task_t *s_task;
 static bool     s_running, s_clock_slow;
 static u32      s_t0, s_last_move, s_hb, s_stub_hb, s_last_step;
+static u32      start_us16;
+wifi_timing16_t last_wifi16;
 static char     s_logbuf[2048];
 
 static volatile wifi_mbox_t *const W = (volatile wifi_mbox_t *)WIFI_MBOX_ADDR;
@@ -261,6 +264,7 @@ static int preflight13(void){
     lv_label_set_text(s_info,"SD:/nxboot/wlan_fw.bin\nSD:/nxboot/wlan_nvram.txt");
     return 0;
 }
+static int hint_saved16;
 static void clear_input13(void){
     crypto_wipe((void*)W->source_token,sizeof W->source_token);
     crypto_wipe((void*)W->join_psk,sizeof W->join_psk);
@@ -272,8 +276,13 @@ static void clear_input13(void){
 /* The network is remembered on a confirmed lease, independently of the
  * update. Never clear CPU0's mailbox while it may still be downloading. */
 static void save_join15(void){
-    if(!wantSave13||W->magic!=WIFI_MBOX_MAGIC||!W->join_req||!W->keyed||
+    if(W->magic!=WIFI_MBOX_MAGIC||!W->join_req||!W->keyed||
        !W->ip_addr||W->net_step<WIFI_NET_BOUND)return;
+    if(autoTry13&&W->use_saved13&&!hint_saved16){
+        hint_saved16=1;
+        remember_ap16((const char*)W->join_ssid,(const u8*)W->join_bssid,W->connected_chanspec16);
+    }
+    if(!wantSave13)return;
     wantSave13=0;
     stored13=remember13(s_pick_ssid,s_pick_psk)?1:-1;
     if(stored13<0){
@@ -290,7 +299,14 @@ static void remember_after_join13(void){
 }
 static int retry_auto15(void){
     if(!autoTry13||!W->join_req||W->ip_addr)return 0;
-    if(!retry15){retry15=1;return 1;}
+    unsigned result=W->result;
+    /* Only the directed attempt and transient handshake timeouts warrant
+     * a cold retry. DHCP already retransmits. A hardware error stays visible. */
+    if(result!=WIFI_OK&&result!=WIFI_E_JOIN&&result!=WIFI_E_PSK&&result!=WIFI_E_4WAY)return 0;
+    int timeout=result==WIFI_E_4WAY&&(W->detail==1||W->detail==3);
+    if(!retry15&&((W->hint_used16&&result!=WIFI_OK)||timeout)){
+        retry15=1;return 1;
+    }
     autoTry13=0;afterAuto13=1;return 2;
 }
 static const char*join_status15(void){
@@ -986,6 +1002,9 @@ static void _cx_detail(u32 i, char *out)
 {
     out[0] = 0;
     switch (i) {
+    case 0:
+        if(W->radio_ms16)s_printf(out,"%d ms",W->radio_ms16);
+        break;
     case 1:
         if (W->link_up)
             s_printf(out, "%02X:%02X:%02X:%02X:%02X:%02X, %d ms",
@@ -997,8 +1016,9 @@ static void _cx_detail(u32 i, char *out)
         if (!s_cx_psk)
             s_printf(out, "open network, none needed");
         else if (W->sw_sup)
-            s_printf(out, "%d key frames in, %d out", W->rx_eapol,
-                     W->tx_eapol);
+            s_printf(out, "%d ms   /   RX %d   TX %d", W->auth_ms16,
+                     W->rx_eapol, W->tx_eapol);
+        else if(W->keyed)s_printf(out,"%d ms",W->auth_ms16);
         break;
     case 3:
         if (W->ip_addr)
@@ -1079,7 +1099,7 @@ static void _cx_update(void)
         _cx_detail(i, det);
         s_printf(out, "#%s %s#", st == CX_FAIL ? GUI_HEX_FAIL : GUI_HEX_HINT,
                  det);
-        if(i==3&&W->ip_addr&&*join_status15()){
+        if(i==3&&W->ip_addr&&*join_status15()&&(!expert11||stored13<0)){
             s_printf(out,"#%s %s#",stored13<0?GUI_HEX_FAIL:GUI_HEX_HINT,join_status15());
             lv_label_set_text(s_cx_detail[i],out);
         }else lv_label_set_text(s_cx_detail[i],det[0]&&expert11?out:"");
@@ -1130,9 +1150,13 @@ static void _cx_update(void)
         if(component9!=5&&!expert11&&!saved&&W->net_step!=WIFI_NET_REACHED&&W->release!=5){
           if(W->release==4)strcpy(buf,"未能获取有效的更新信息，请稍后重试。");
           else if(W->invalid)strcpy(buf,"下载文件未通过校验。未安装软件，请重试。");
-          else if(reached<3)strcpy(buf,"连接失败，请检查 Wi-Fi 密码或重试。");
+          else if(W->result==WIFI_E_JOIN)strcpy(buf,"未能连接，请检查 Wi-Fi 信号或选择其他网络。");
+          else if(W->result==WIFI_E_PSK||W->result==WIFI_E_4WAY)strcpy(buf,"验证失败，请检查 Wi-Fi 密码或重试。");
+          else if(reached<3)strcpy(buf,"无线网络启动失败，请重试。");
+          else if(!W->ip_addr)strcpy(buf,"未获取到网络地址，请检查路由器后重试。");
           else strcpy(buf,"连接中断，请检查网络后重试。");
         }
+        if(W->result==WIFI_E_JOIN&&W->ip_addr)strcpy(buf,"Wi-Fi 已断开，请重新连接后重试。");
         lv_label_set_text(s_cx_note, buf);
         lv_label_set_text(lv_obj_get_child(s_cx_done,NULL),ICON_LEFT " 返回");
         lv_obj_align(s_cx_done,NULL,LV_ALIGN_IN_BOTTOM_RIGHT,-CX_PAD,-CX_PAD);
@@ -1223,6 +1247,7 @@ static void _stop(void)
     if (s_running) {
         wifi_cpu0_stop();
         bpmp_mmu_maintenance(BPMP_MMU_MAINT_CLN_INV_WAY,false);
+        snapshot16(&last_wifi16,W,start_us16,autoTry13&&retry15);
         save_join15();
         if(W->net_step!=WIFI_NET_REACHED)checkpoint_all12(1);
         s_running = false;
@@ -1398,15 +1423,17 @@ static void _tick(void *param)
 
 static void _run(void)
 {
+    if(!autoTry13||!retry15)start_us16=get_tmr_us();
     char why[128];
-    _cx_close();stored13=clockFlags13=0;
+    _cx_close();stored13=clockFlags13=hint_saved16=0;
     /* Clear stale results before any early return that may call _stop. */
     memset((void *)W,0,sizeof(wifi_mbox_t));
     if(!preflight13()){clear_input13();gui_hide(s_btn,false);return;}
     s_logbuf[0] = 0;
-    lv_label_set_text(s_log,expert11?"":"正在搜索附近的无线网络，请稍候。");
+    int joining16=(autoTry13&&!disabled13)||s_pick_ready;
+    lv_label_set_text(s_log,expert11?"":joining16?"正在连接 Wi-Fi，请稍候。":"正在搜索附近的无线网络，请稍候。");
     _info_set("");
-    lv_label_set_text(s_title,
+    lv_label_set_text(s_title,joining16?"#" GUI_HEX_ACCENT " " ICON_WIFI "#  正在连接...":
         "#" GUI_HEX_ACCENT " " ICON_WIFI "#  正在搜索...");
     gui_hide(s_btn, true);
     gui_refresh_now();
@@ -1461,6 +1488,7 @@ static void _run(void)
             W->join_req=1;W->use_saved13=1;
             memcpy((void*)W->join_ssid,net.ssid,33);
             memcpy((void*)W->saved_psk13,net.psk,32);
+            if(!retry15)load_hint16(&net);
         }else autoTry13=0;
         crypto_wipe(&net,sizeof net);
     }else if (s_pick_ready) {

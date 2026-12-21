@@ -6,6 +6,7 @@
 #include <utils/util.h>
 #include <strings.h>
 #include "layout14.h"
+#include "wifi_timing16.h"
 extern void gui_launcher(void);
 extern void gui_network13(void);
 unsigned nx_install,nx_required,nx_installed;
@@ -19,7 +20,7 @@ unsigned component9;
 extern int self_recover(int);
 extern unsigned latest10(unsigned);
 extern void load10(void);
-#define SELFVER 0x00100100u
+#define SELFVER 0x00100200u
 static unsigned on_sd12=SELFVER;
 void self_version12(unsigned v){on_sd12=v;}
 extern void db_load9(void);
@@ -671,7 +672,7 @@ static lv_res_t emu11(lv_obj_t*b){
  return select9(b);
 }
 void gui_launcher(void){
- lv_obj_t*w=page8("NX Boot    /    0.16.1",1);
+ lv_obj_t*w=page8("NX Boot    /    0.16.2",1);
  gui_set_back(advanced11);
  expert11=0;component9=0;read_versions();
  heading8(w,"选择要进入的系统","");
@@ -746,9 +747,50 @@ static lv_res_t eraseAsk13(lv_obj_t*b){
  return LV_RES_OK;
 }
 static lv_res_t sources14(lv_obj_t*b){(void)b;gui_show(gui_sources14);return LV_RES_INV;}
+static void duration16(lv_obj_t*w,int col,int row,const char*name,unsigned ms,int valid){
+ int x=col?688:52,y=row<5?224+row*56:148;
+ char value[32];
+ if(valid)s_printf(value,"%d ms",ms);
+ else strcpy(value,"--");
+ txt8(w,row<5?&gui_font_20:&gui_font_25,row<5?DIM8:GUI_COL_TEXT,name,x,y);
+ txt8(w,row<5?&gui_font_20:&gui_font_25,valid?(row<5?GUI_COL_TEXT:MINT8):DIM8,value,x+352,y);
+}
+static void timings16(void){
+ const wifi_timing16_t*d=&last_wifi16;
+ lv_obj_t*w=page8("Wi-Fi 连接详情",0);
+ gui_set_back(gui_network13);
+ if(!d->available){
+  heading8(w,"尚无连接记录","");
+  txt8(w,&gui_font_25,DIM8,"在首页使用「一键更新」后，可在这里查看本次开机的连接时间。",52,174);
+  footer8(w,"连接详情只在本次开机时保留。");
+  return;
+ }
+ const char*path=d->fallback?"已切换到常规连接":d->directed?"优先使用上次信道":
+                  d->automatic?"自动连接":"手动连接";
+ char note[132];
+ s_printf(note,"%s    /    连接重试 %d 次    /    更新检查重试 %d 次",path,d->retried,d->catalog_retries);
+ heading8(w,"上次连接",note);
+ gui_divider(w,640,148,355);
+ duration16(w,0,5,"获取地址总用时",d->ip_ms,d->has_ip);
+ duration16(w,1,5,"验证更新信息总用时",d->ready_ms,d->verified);
+ duration16(w,0,0,"无线启动",d->radio,d->radio||d->linked);
+ duration16(w,0,1,"关联网络",d->join,d->join||d->linked);
+ duration16(w,0,2,"网络认证",d->auth,d->auth||d->keyed);
+ duration16(w,0,3,"DHCP 获取地址",d->dhcp,d->has_ip);
+ duration16(w,0,4,"网关响应",d->gateway,d->gateway||d->synced);
+ duration16(w,1,0,d->ntp_disabled?"NTP 已关闭":d->synced==2?"NTP 对时":"NTP 尝试",d->ntp,!d->ntp_disabled&&d->synced>=2);
+ duration16(w,1,1,"DNS 等待",d->dns,d->steps&1);
+ duration16(w,1,2,"TCP 连接",d->tcp,d->steps&2);
+ duration16(w,1,3,"TLS 验证",d->tls,d->steps&4);
+ duration16(w,1,4,"更新检查",d->catalog,d->catalog||d->verified);
+ txt8(w,&gui_font_20,DIM8,"总用时从开始连接算起，含重试。各项用时只显示最后一次连接。",52,533);
+ footer8(w,"更新检查已含 DNS、TCP 和 TLS 时间。DNS 可与对时同时进行。");
+}
+static lv_res_t show_timings16(lv_obj_t*b){(void)b;gui_show(timings16);return LV_RES_INV;}
 void gui_network13(void){
  lv_obj_t*w=page8("网络与时间",0);gui_set_back(advanced_back13);
  gui_win_btn(w,ICON_SDCARD " 下载源",sources14);
+ gui_win_btn(w,ICON_WIFI " 连接详情",show_timings16);
  char ssid[70],time[128];
  has13=network_info13(ssid,&disable13,&settingZone13,time);
  heading8(w,"Wi-Fi",has13>0?"已记住一个网络":has13<0?"连接信息不可用":"尚未记住网络");

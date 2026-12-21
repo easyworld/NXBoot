@@ -35,9 +35,11 @@ u32_t sys_now(void){return (timer()-base)/1000;}
 time_t time(time_t*t){time_t z=W->epoch+sys_now()/1000;if(t)*t=z;return z;}
 uint32_t platform_rand(void){random_state^=random_state<<13;random_state^=random_state>>17;random_state^=random_state<<5;return random_state;}
 static void pump(void){
- radio_poll();sys_check_timeouts();
+ radio_poll();
+ if(W->result==WIFI_E_JOIN){failed=1;return;}
+ sys_check_timeouts();
  W->elapsed=sys_now();
- if((sys_now()-activity>(W->phase<5?connect_ms14:45000u))||sys_now()>deadline12)failed=1;
+ if((W->ntp_status!=1 && sys_now()-activity>(W->phase<5?connect_ms14:45000u))||sys_now()>deadline12)failed=1;
 }
 void download_rx(const unsigned char*b,uint32_t n){
  if(!ready||n<14||n>1514)return;
@@ -257,6 +259,7 @@ static int metadata(char*h){
   REQUIRE(W->component<=3);
   REQUIRE(select12(p,W->component==3?2:W->component)==1);
  }
+ W->verified_us16=timer();
  memcpy((void*)W->catalog,p,n);W->catlen=n;
  return 1;
 }
@@ -294,10 +297,26 @@ static unsigned request14(char req[9000],const char *host,const char *path){
  strcat(req,"\r\n");
  return from;
 }
+/* Cumulative blocking time of catalog attempts only. A prefetched DNS
+ * answer can therefore take zero ms. Preserve the failed phase for the UI. */
+static uint32_t phase_start16;
+static void catalog_phase16(unsigned next){
+ if(meta){
+  uint32_t now=sys_now(),span=now-phase_start16;
+  if(next>=1 && next<=3)W->catalog_steps16|=1u<<(next-1);
+  if(next!=1){
+   if(W->phase==1)W->dns_ms16+=span;
+   if(W->phase==2)W->tcp_ms16+=span;
+   if(W->phase==3)W->tls_ms16+=span;
+  }
+  phase_start16=now;
+ }
+ if(next)W->phase=next;
+}
 static int fetch(void){
  activity=sys_now();W->http=0;
  mbedtls_ssl_init(&session);
- W->phase=1;
+ W->phase=0;
  REQUIRE(!strncmp(url,"https://",8));
  if(custom14)REQUIRE(!strncmp(url,W->source_url,strlen(W->source_url)));
  char *host=url+8,*path=strchr(host,'/');REQUIRE(path);*path++=0;
@@ -313,14 +332,15 @@ static int fetch(void){
  }
  W->tls_error=0;W->verify=0;
  resolved=connected=closed=offset=0;pending=NULL;
+ catalog_phase16(1);
  err_t r=dns_gethostbyname(host,&dest,found,(void*)(uintptr_t)++generation);
  REQUIRE(r==ERR_OK||r==ERR_INPROGRESS);
  while(!failed&&r!=ERR_OK&&!resolved)pump();
- REQUIRE(!failed);W->phase=2;
+ REQUIRE(!failed);catalog_phase16(2);
  pcb=tcp_new();REQUIRE(pcb);tcp_recv(pcb,input);tcp_err(pcb,lost);
  REQUIRE(tcp_connect(pcb,&dest,443,up)==ERR_OK);
  while(!failed&&!connected)pump();
- REQUIRE(!failed);W->phase=3;
+ REQUIRE(!failed);catalog_phase16(3);
 
  REQUIRE(!mbedtls_ssl_setup(&session,&conf));
  REQUIRE(!mbedtls_ssl_set_hostname(&session,host));
@@ -328,7 +348,7 @@ static int fetch(void){
  int ret=mbedtls_ssl_handshake(&session);
  W->tls_error=-ret; W->verify=mbedtls_ssl_get_verify_result(&session);
  REQUIRE(!ret&&!mbedtls_ssl_get_verify_result(&session));
- W->phase=4;
+ catalog_phase16(4);
  static char req[9000];
  unsigned from=request14(req,host,path);
  int n=strlen(req),sent=0;
@@ -410,12 +430,30 @@ static int fetch(void){
  return redirect?0:1;
 }
 #include "lwip/udp.h"
-// One bounded SNTP round per connection. The callbacks live beyond DNS timeout.
+/* Prime only lwIP's per-session cache. An unfinished query is shared by
+ * fetch(); a late callback cannot modify its state or its destination. */
+static void prefetched16(const char*h,const ip_addr_t*a,void*ctx){}
+static void prefetch_catalog16(void){
+ char host[sizeof W->source_url];
+ if(custom14){
+  /* The configured prefix was validated before creating the interface. */
+  const char *name=W->source_url+8,*end=strchr(name,'/');
+  if(!end||end==name||(size_t)(end-name)>=sizeof host)return;
+  memcpy(host,name,end-name);host[end-name]=0;
+  if(W->source_token[0]&&(suffix14(host,"github.com")||suffix14(host,"githubusercontent.com")))return;
+ }else strcpy(host,"raw.githubusercontent.com");
+ ip_addr_t ignored;
+ (void)dns_gethostbyname(host,&ignored,prefetched16,NULL);
+}
+
+/* DNS callbacks may outlive a round, including a short cached-clock round. */
 static const char *const servers[]={
  "ntp.aliyun.com","ntp.tencent.com","time.cloudflare.com","ntp.ntsc.ac.cn",
  "time.windows.com","pool.ntp.org","time.google.com"
 };
 #define NSERV (sizeof servers/sizeof servers[0])
+static const uint16_t start_ms16[NSERV]={0,0,250,650,1150,1800,2550};
+static uintptr_t ntp_round16;
 typedef struct {
  ip_addr_t addr;
  unsigned char cookie[8];
@@ -424,7 +462,9 @@ typedef struct {
 } sample;
 static sample samples[NSERV];
 static void ntp_dns(const char *host,const ip_addr_t*a,void*ctx){
- sample *v=ctx;
+ uintptr_t id=(uintptr_t)ctx;
+ if(id/NSERV!=ntp_round16)return;
+ sample *v=&samples[id%NSERV];
  if(v->state!=1)return;
  if(!a){v->state=0;return;}
  v->addr=*a;v->state=2;
@@ -453,7 +493,11 @@ static void ntp_rx(void*ctx,struct udp_pcb*u,struct pbuf*p,const ip_addr_t*a,u16
  }
  pbuf_free(p);
 }
-static void ntp_sync(void){
+/* Return 1 only when the short budget expired and the cached UTC was used. */
+static int ntp_sync(int recent){
+ int cached=0;
+ ntp_round16++;
+ W->ntp_votes=W->ntp_peer=W->ntp_index=0;
  W->ntp_status=1;
  uint32_t begin=sys_now();
  struct udp_pcb*u=udp_new();
@@ -462,13 +506,14 @@ static void ntp_sync(void){
  unsigned next=0;
  while(!failed && sys_now()-begin<8000){
   uint32_t now=sys_now();
-  if(next<NSERV && now-begin>=next*950u){
+  while(next<NSERV && now-begin>=start_ms16[next]){
    sample*v=&samples[next];W->ntp_index=next+1;
    v->state=1;v->start=now;
-   err_t e=dns_gethostbyname(servers[next],&v->addr,ntp_dns,v);
+   err_t e=dns_gethostbyname(servers[next],&v->addr,ntp_dns,(void*)(ntp_round16*NSERV+next));
    if(e!=ERR_INPROGRESS)v->state=e==ERR_OK?2:0;
    next++;
   }
+  int pending=0;
   for(unsigned i=0;i<next;i++){
    sample*v=&samples[i];
    if(v->state!=4 && now-v->start>=2000)v->state=0;
@@ -484,17 +529,21 @@ static void ntp_sync(void){
     if(pbuf_take(p,req,48)!=ERR_OK||udp_sendto(u,p,&v->addr,123)!=ERR_OK)v->state=0;
     pbuf_free(p);
    }
-   if(v->state!=4)continue;
+   if(v->state!=4){pending|=v->state;continue;}
+   uint32_t skew=v->epoch>W->epoch?v->epoch-W->epoch:W->epoch-v->epoch;
+   if(skew>30)recent=0;
    for(unsigned j=0;j<i;j++){
     sample *w=&samples[j];
     if(w->state!=4||ip_addr_cmp(&w->addr,&v->addr))continue;
     uint32_t delta=w->epoch>v->epoch?w->epoch-v->epoch:v->epoch-w->epoch;
-    if(delta>5)continue;
+    if(delta>5){recent=0;continue;}
     W->epoch=v->epoch;
     W->ntp_index=i+1;W->ntp_peer=j+1;W->ntp_status=2;
     goto end;
    }
   }
+  if(recent && now-begin>=600){cached=1;break;}
+  if(!pending && next==NSERV)break;
   pump();
  }
 end:
@@ -502,8 +551,21 @@ end:
  for(unsigned i=0;i<NSERV;i++)samples[i].state=0;
  if(W->ntp_status!=2)W->ntp_status=3;
  activity=sys_now();
+ W->ntp_ms16+=activity-begin;
+ return cached;
 }
 
+/* A short SNTP round may have used cached UTC. A date-only failure on
+ * any host permits one full round per session and a new verified handshake. */
+static int cached_clock16;
+static int refresh_clock16(void){
+ unsigned dates=MBEDTLS_X509_BADCERT_EXPIRED|MBEDTLS_X509_BADCERT_FUTURE;
+ if(!cached_clock16||W->phase!=3||!W->verify||(W->verify&~dates)||
+    W->result==WIFI_E_JOIN||sys_now()>=deadline12)return 0;
+ cached_clock16=0;failed=0;
+ ntp_sync(0);
+ return W->ntp_status==2;
+}
 static int transfer(void){
  W->speed=0;W->errline=0;failed=0;W->restart=0;
  if(custom14)asset_url14();else strcpy(url,origin);
@@ -534,15 +596,17 @@ static int download_one12(void){
   W->retries=attempt;
   if(attempt){
    uint32_t begin=sys_now(),delay=1000u<<(attempt-1);
-   while(sys_now()-begin<delay && sys_now()<deadline12){
+   while(sys_now()-begin<delay && sys_now()<deadline12 && W->result!=WIFI_E_JOIN){
     uint32_t used=sys_now()-begin;
     W->wait_s=used<delay?(delay-used+999)/1000:0;
     pump();
    }
   }
   W->wait_s=0;
-  if(sys_now()>=deadline12)break;
+  if(sys_now()>=deadline12||W->result==WIFI_E_JOIN)break;
   if(transfer())return 1;
+  if(refresh_clock16())continue;
+  if(W->result==WIFI_E_JOIN)break;
   int corrupt=W->invalid||W->count>=TOTAL;
   if(corrupt){
    W->committed=W->count=W->resumed=0;W->resets++;reset12();
@@ -553,7 +617,7 @@ static int download_one12(void){
   }else if(mixed&&corrupt){
    /* A custom prefix cannot poison an otherwise usable GitHub fallback. */
    mixed=0;
-  }else if(attempt==retries14)break;
+  }else if(attempt==retries14||(W->phase==3&&W->verify&&W->verify!=~0u))break;
   else attempt++;
   W->invalid=0;
  }
@@ -588,9 +652,35 @@ static int batch12(void){
  W->errline=0;
  return 1;
 }
+static int catalog16(int cached){
+ cached_clock16=cached;
+ meta=3;
+ unsigned calls=0;
+ uint32_t begin=sys_now();
+ for(unsigned k=0;k<=retries14&&sys_now()<deadline12&&W->result!=WIFI_E_JOIN;){
+  if(custom14){strcpy(url,W->source_url);strcat(url,"catalog.bin");}
+  else strcpy(url,"https://raw.githubusercontent.com/easyworld/NXBoot-Database/main/catalog.bin");
+  failed=0;W->errline=0;
+  W->catalog_retries16=calls++;
+  int status=fetch();
+  catalog_phase16(0);
+  W->catalog_ms16=sys_now()-begin;
+  release_connection();generation++;
+  if(status==1)return 1;
+  if(refresh_clock16())continue;
+  if(W->result==WIFI_E_JOIN)break;
+  if(official14())continue;
+  if(W->http||W->verify)break;
+  k++;
+ }
+ W->catalog_ms16=sys_now()-begin;
+ return -1;
+}
 static int run(net_t*lease){
  base=timer();activity=0;deadline12=600000u;
- W->used_fallback=0;W->catlen=0;
+ W->used_fallback=0;W->catlen=0;W->verified_us16=0;
+ W->ntp_ms16=W->dns_ms16=W->tcp_ms16=W->tls_ms16=0;
+ W->catalog_ms16=W->catalog_retries16=W->catalog_steps16=0;
  custom14=W->source_url[0]!=0;
  connect_ms14=15000u;
  retries14=W->retry_count>4?4:W->retry_count;
@@ -606,7 +696,12 @@ static int run(net_t*lease){
  mbedtls_memory_buffer_alloc_init((unsigned char*)0xA0600000,0x200000);
  mbedtls_ctr_drbg_init(&rng);
  REQUIRE(!mbedtls_ctr_drbg_seed(&rng,seed_rng,NULL,NULL,0));
- if(!W->ntp_disabled)ntp_sync();else W->ntp_status=3;
+ int cached=0;
+ if(!W->ntp_disabled){
+  prefetch_catalog16();
+  cached=ntp_sync(W->recent_time16==1);
+ }else W->ntp_status=3;
+ REQUIRE(W->result!=WIFI_E_JOIN);
  if(W->connect_timeout>=3&&W->connect_timeout<=30)connect_ms14=W->connect_timeout*1000u;
  mbedtls_x509_crt_init(&ca);
  REQUIRE(mbedtls_x509_crt_parse(&ca,(unsigned char*)roots,sizeof roots)>=0);
@@ -617,18 +712,7 @@ static int run(net_t*lease){
  mbedtls_ssl_conf_rng(&conf,mbedtls_ctr_drbg_random,&rng);
  W->release=1;
 
- meta=3;int status=-1;
- for(unsigned k=0;k<=retries14&&sys_now()<deadline12;){
-  if(custom14){strcpy(url,W->source_url);strcat(url,"catalog.bin");}
-  else strcpy(url,"https://raw.githubusercontent.com/easyworld/NXBoot-Database/main/catalog.bin");
-  failed=0;W->errline=0;
-  status=fetch();release_connection();generation++;
-  if(status==1)break;
-  if(official14())continue;
-  if(W->http||W->verify)break;
-  k++;
- }
- if(status!=1){W->release=4;return -1;}
+ if(catalog16(cached)!=1){W->release=4;return -1;}
  W->release=2;meta=0;
  if(W->component==2||W->component==WIFI_TEST_SOURCE)return 1;
  deadline12=sys_now()+600000u;

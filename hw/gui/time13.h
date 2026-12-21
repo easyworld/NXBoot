@@ -57,11 +57,14 @@ static void get_tls_time(rtc_time_t *rtc){
     stamp13 s;
     int have=g_sd_ok&&!sd_mount()&&load_stamp13(&s)>=0;
     u32 raw=rtc13(rtc),utc=raw;
+    W->recent_time16=0;
     clock_source="RTC";
     /* Reconstruct UTC using elapsed RTC seconds, never the Nyx wall clock. */
     if(have&&raw>=s.rtc&&raw-s.rtc<=180u*86400u&&valid_utc13(s.utc+(raw-s.rtc))){
         utc=s.utc+(raw-s.rtc);
         clock_source="SD UTC";
+        /* A raw calendar or an old saved offset never gets the short round. */
+        W->recent_time16=(raw-s.rtc<=86400u);
     }
     W->epoch=utc;
     max77620_rtc_epoch_to_date(utc,rtc);

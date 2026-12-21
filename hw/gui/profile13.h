@@ -27,8 +27,13 @@ unsigned board13(void){
 #define OPT_OLD13 "nxboot/prefs.old"
 #define OPT_NEW13 "nxboot/prefs.new"
 static int erase13(const char *path);
-typedef struct {char ssid[33];u8 psk[32];} network13_t;
+/* NXW2 appends the last authenticated access point inside the sealed
+ * record. All fields have byte alignment, chanspec is little endian.
+ * NXW1 reads as the same credentials with an empty AP hint. */
+typedef struct {u8 bssid[6],spec[2];} ap16_t;
+typedef struct {char ssid[33];u8 psk[32];ap16_t ap;} network13_t;
 typedef struct {u8 magic[4],nonce[24],mac[16],data[sizeof(network13_t)];} sealed13_t;
+_Static_assert(__builtin_offsetof(network13_t,ap)==65&&sizeof(network13_t)==73,"Wi-Fi profile layout");
 typedef struct {u32 magic,disable;int zone;u32 checksum;} preferences13_t;
 static int zone13=2000,disabled13=0;
 static int zone_ok13(int z){return z==2000||z==2001||(z>=-720&&z<=840&&z%15==0);}
@@ -66,9 +71,12 @@ static int unseal13(const char *path,network13_t *out){
     memset(out,0,sizeof *out);
     int n=read_time13(path,&f,sizeof f);
     if(!n)return 0;
-    if(n!=sizeof f||memcmp(f.magic,"NXW1",4))return -1;
+    unsigned len;
+    if(n==sizeof f&&!memcmp(f.magic,"NXW2",4))len=sizeof f.data;
+    else if(n==sizeof f-sizeof(ap16_t)&&!memcmp(f.magic,"NXW1",4))len=sizeof f.data-sizeof(ap16_t);
+    else return -1;
     device13(key,0x3157504eu);
-    int ok=!crypto_aead_unlock((u8*)out,f.mac,key,f.nonce,f.magic,4,f.data,sizeof f.data)
+    int ok=!crypto_aead_unlock((u8*)out,f.mac,key,f.nonce,f.magic,4,f.data,len)
         &&out->ssid[0]&&!out->ssid[32];
     crypto_wipe(key,sizeof key);
     if(!ok)crypto_wipe(out,sizeof *out);
@@ -99,22 +107,33 @@ static int profile13(network13_t *out){
     }
     return n;
 }
-static int remember13(const char*ssid,const char*password){
-    unsigned len=strlen(ssid),plen=strlen(password);
-    if(!len||len>32||plen<8||plen>63||!g_sd_ok||sd_mount())return 0;
-    sealed13_t f={.magic={'N','X','W','1'}};
-    network13_t check={0},net={0};
+static void load_hint16(const network13_t *net){
+    W->hint_chanspec16=0;
+    memset((void*)W->hint_bssid16,0,sizeof W->hint_bssid16);
+    unsigned cs=net->ap.spec[0]|(net->ap.spec[1]<<8);
+    if(disabled13||!valid_hint16(net->ap.bssid,cs))return;
+    memcpy((void*)W->hint_bssid16,net->ap.bssid,sizeof net->ap.bssid);
+    W->hint_chanspec16=cs;
+}
+static int set_ap16(network13_t *net,const u8 *bssid,unsigned cs){
+    if(!valid_hint16(bssid,cs))return 0;
+    ap16_t ap={.spec={(u8)cs,(u8)(cs>>8)}};
+    memcpy(ap.bssid,bssid,sizeof ap.bssid);
+    if(!memcmp(&net->ap,&ap,sizeof ap))return 0;
+    net->ap=ap;
+    return 1;
+}
+static int commit_profile16(const network13_t *net,int old){
+    sealed13_t f={.magic={'N','X','W','2'}};
+    network13_t check={0};
     u8 key[32],nonce[32] __attribute__((aligned(64)))={0};
-    int ok=0,old=profile13(&check);
-    if(old<0||se_rng_pseudo(nonce,sizeof nonce)||!memcmp(nonce,nonce+16,16))goto done;
+    int ok=0;
+    if(se_rng_pseudo(nonce,sizeof nonce)||!memcmp(nonce,nonce+16,16))goto done;
     memcpy(f.nonce,nonce,24);
-    memcpy(net.ssid,ssid,len);
-    wpa_pmk(password,plen,(const u8*)ssid,len,net.psk);
-    if(old==1&&!memcmp(&check,&net,sizeof net)){ok=1;goto done;}
     device13(key,0x3157504eu);
-    crypto_aead_lock(f.data,f.mac,key,f.nonce,f.magic,4,(const u8*)&net,sizeof net);
+    crypto_aead_lock(f.data,f.mac,key,f.nonce,f.magic,4,(const u8*)net,sizeof *net);
     if(!erase13(STAGE13)||!write_time13(STAGE13,&f,sizeof f,0)||
-        unseal13(STAGE13,&check)!=1||memcmp(&net,&check,sizeof net))goto done;
+        unseal13(STAGE13,&check)!=1||memcmp(net,&check,sizeof *net))goto done;
     if(!erase13(PREV13)||(old&&f_rename(PROFILE13,PREV13)!=FR_OK))goto done;
     if(f_rename(STAGE13,PROFILE13)!=FR_OK){
         if(old)f_rename(PREV13,PROFILE13);
@@ -122,7 +141,33 @@ static int remember13(const char*ssid,const char*password){
     }
     erase13(PREV13);ok=1;
 done:
-    if(!ok&&old>=0)erase13(STAGE13);
-    crypto_wipe(&net,sizeof net);crypto_wipe(&check,sizeof check);crypto_wipe(key,sizeof key);
+    if(!ok)erase13(STAGE13);
+    crypto_wipe(&check,sizeof check);crypto_wipe(key,sizeof key);
     return ok;
+}
+static int remember13(const char*ssid,const char*password){
+    unsigned len=strlen(ssid),plen=strlen(password);
+    if(!len||len>32||plen<8||plen>63)return 0;
+    network13_t check={0},net={0};
+    int ok=0,old=profile13(&check);
+    if(old<0)goto done;
+    memcpy(net.ssid,ssid,len);
+    wpa_pmk(password,plen,(const u8*)ssid,len,net.psk);
+    int same=old&&!strcmp(net.ssid,check.ssid)&&!crypto_verify32(net.psk,check.psk);
+    if(same)net.ap=check.ap;
+    int changed=set_ap16(&net,(const u8*)W->join_bssid,W->connected_chanspec16);
+    ok=(same&&!changed)||commit_profile16(&net,old);
+done:
+    crypto_wipe(&net,sizeof net);crypto_wipe(&check,sizeof check);
+    return ok;
+}
+/* Auto-join after DHCP: refresh only the profile we actually used.
+ * A failed hint write must leave the old credentials usable. */
+static void remember_ap16(const char *ssid,const u8 *bssid,unsigned chanspec){
+    if(disabled13||!W->use_saved13||!valid_hint16(bssid,chanspec))return;
+    network13_t net;
+    if(profile13(&net)==1&&!strcmp(net.ssid,ssid)&&
+       !crypto_verify32(net.psk,(const u8*)W->saved_psk13)&&set_ap16(&net,bssid,chanspec))
+        commit_profile16(&net,1);
+    crypto_wipe(&net,sizeof net);
 }
