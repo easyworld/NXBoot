@@ -98,7 +98,7 @@ static FRESULT f_unlink(const char *path){
 static int f_mkdir(const char *path){(void)path;return FR_OK;}
 static wifi_mbox_t box;
 static volatile wifi_mbox_t *const W=&box;
-static int autoTry13,wantSave13,stored13,afterAuto13,retry15,hint_saved16;
+static int autoTry13,wantSave13,stored13,afterAuto13,retry15,hint_saved16,setup_wifi23;
 static char s_pick_ssid[33],s_pick_psk[65];
 static bool s_pick_ready;
 static int writes_by_join;
@@ -453,7 +453,7 @@ int main(void){
 '''
 
 
-def main():
+def main(cases=CASES):
     root = Path.cwd() / 'hw'
     gui = root / 'gui'
     util = (root / 'third_party/hekate/bdk/utils/util.c').read_text()
@@ -472,13 +472,16 @@ def main():
         section(timer, '#define MAX_INI13', 'static int valid_utc13'),
         section(timer, 'static u32 checksum13', 'static int load_stamp13'),
         INCLUDES,
+        section(wifi, 'static u32 _decode(', 'static void _escape('),
+        section(wifi, 'static void _sanitize(', '#include <utils/util.h>'),
+        section(wifi, 'int list_saved23(', 'static const char*clock_report13'),
         section(wifi, 'static void clear_input13(void)', 'int network_info13('),
         'static void reset_gui(void);',
         'static void restart(void){reset_gui();read_prefs14();\n' + startup + '\n}',
         'static void stage_auto(void){\n' + auto + '\n}',
         'static void publish_lease(unsigned phase,unsigned ip){\n'
         ' int psk=0;net_t s_net={.dhcp_phase=phase,.ip=ip,.dhcp_ms=225};\n' + publish + '\n}',
-        CASES,
+        cases,
     ])
     with TemporaryDirectory(prefix='reconnect15-') as work:
         test = Path(work) / 'test.c'

@@ -2,7 +2,9 @@
 import sys,re
 from pathlib import Path
 from PIL import Image, ImageDraw, ImageFont
-letters=sorted({c for name in ['launcher','gui_theme','gui_wifi','db9','update7'] for c in Path(name+'.c').read_text(encoding='utf-8') if '\u3000'<=c<='\uffef'})
+files=[Path(name+'.c') for name in ['launcher','gui_theme','gui_wifi','db9','update7']]
+files.extend(Path('.').glob('*23*.[ch]'))
+letters=sorted({c for name in files for c in name.read_text(encoding='utf-8') if '\u3000'<=c<='\uffef'})
 out=['#include "gui_fonts.h"','static const uint32_t codes[]={'+','.join(str(ord(c)) for c in letters)+',0};']
 for px,h in [(20,25),(25,32),(30,38)]:
  font=ImageFont.truetype(sys.argv[1],px)
@@ -26,5 +28,5 @@ for px,h in [(20,25),(25,32),(30,38)]:
   .get_width=lv_font_get_width_sparse,.bpp=4
  }};''']
 out+=['void nx_cjk_init(void){']+['lv_font_add(&zh%d,&gui_font_%d);'%(i,i) for i in [20,25,30]]+['}']
-Path('zh11.c').write_text('\n'.join(out)+'\n',encoding='ascii')
+Path('zh11.c').write_text('\n'.join(out)+'\n',encoding='ascii',newline='\n')
 print('Noto CJK subset',len(letters))

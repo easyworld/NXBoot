@@ -23,6 +23,12 @@ jobs:
           python3 -B tests/join16test.py
           python3 -B tests/ntp16test.py
           python3 -B tests/timing16test.py
+          python3 -B tests/launch23test.py
+          python3 -B tests/press23test.py
+          python3 -B tests/wizard23test.py
+          python3 -B tests/networks23test.py
+          python3 -B tests/maintenance23test.py
+          python3 -B tests/batch23test.py
           gcc -O2 -DNET_HOST -fsanitize=undefined -fno-sanitize-recover=all \
             hw/host_tools/test_net.c hw/cpu_wifi/net.c -o "$RUNNER_TEMP/test-net"
           "$RUNNER_TEMP/test-net"

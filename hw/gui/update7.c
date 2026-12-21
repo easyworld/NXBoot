@@ -9,6 +9,7 @@ extern void status7(const char*t);
 #include "sim.h"
 #endif
 #include "miniz_tinfl.h"
+#include "batch23_ops.h"
 #ifndef SIM
 extern int install_ok9(unsigned,unsigned,unsigned);
 #else
@@ -32,6 +33,7 @@ extern int legacy_gui14(void);
 #define nx_apply self_apply
 #define nx_success12 self_success12
 #define nx_recover self_recover
+#define nx_batch23 self_batch23
 #define BAK9 "x%d"
 #define MAGIC9 0x584e3130u
 static const char *dest7[]={NULL};
@@ -44,6 +46,7 @@ static const char *dirs7[]={NULL};
 #define nx_apply hk_apply
 #define nx_success12 hk_success12
 #define nx_recover hk_recover
+#define nx_batch23 hk_batch23
 #define BAK9 "h%d"
 #define MAGIC9 0x39484B4Eu
 static const char *const dest7[]={"bootloader/sys/emummc.kipm","bootloader/sys/l4t/bpmpfw.bin","bootloader/sys/l4t/bpmpfw_b01.bin","bootloader/sys/l4t/mtc_tbl_b01.bin","bootloader/sys/l4t/sc7entry.bin","bootloader/sys/l4t/sc7exit.bin","bootloader/sys/l4t/sc7exit_b01.bin","bootloader/sys/libsys_lp0.bso","bootloader/sys/libsys_minerva.bso","bootloader/sys/nyx.bin","bootloader/sys/res.pak","bootloader/sys/thk.bin","bootloader/update.bin"};
@@ -69,6 +72,18 @@ typedef struct {u32 magic,id,exists,version,oldsz[N7],oldcrc[N7],sz[N7],crc[N7],
 static Journal j7;
 static int committed12;
 int nx_success12(void){return committed12;}
+/* All installers run synchronously on the same GUI thread. The BDK
+ * no-defrag allocator advances even after free(), so never allocate a
+ * fresh 16 MiB block per stage, commit, integrity check or undo. */
+#if defined(SELF10) || defined(HK9)
+extern u8 *installer_buffer23(void);
+#else
+u8 *installer_buffer23(void){
+ static u8 *area;
+ if(!area)area=malloc(MAXFILE);
+ return area;
+}
+#endif
 static u8 *scratch;
 static u32 table7[256];
 static void crc_init(void){
@@ -113,18 +128,27 @@ static int valid7(const char*p){
 static int matches7(const char*p,u32 n,u32 c){
  return n<=MAXFILE&&read7(p,scratch,n)&&crc7(scratch,n)==c;
 }
-static int restore7(int manual){
- const char*marker=manual?DONE:ACTIVE;char p[64];
- if(!valid7(marker))return 0;
+static int check_restore7(int manual,int untouched){
+ char p[64];
  // Preflight every backup and live target before touching any of them.
  for(int i=0;i<N7;i++){
   slot7(p,i,'o');
   if((j7.exists&(1u<<i))&&!matches7(p,j7.oldsz[i],j7.oldcrc[i]))return 0;
   int st=state7(dest7[i],NULL);
   if(st<0||(manual&&!st))return 0;
+  if(untouched){
+   if(st!=!!(j7.exists&(1u<<i))||
+      (st&&!matches7(dest7[i],j7.oldsz[i],j7.oldcrc[i])))return 0;
+   continue;
+  }
   if(st&&!matches7(dest7[i],j7.sz[i],j7.crc[i])&&
       (!(j7.exists&(1u<<i))||!matches7(dest7[i],j7.oldsz[i],j7.oldcrc[i])))return 0;
  }
+ return 1;
+}
+static int restore7(int manual){
+ const char*marker=manual?DONE:ACTIVE;char p[64];
+ if(!valid7(marker)||!check_restore7(manual,0))return 0;
  if(manual&&f_rename(DONE,ACTIVE)!=FR_OK)return 0;
  for(int i=N7-1;i>=0;i--){
   const char*t=dest7[i];int st=state7(t,NULL);if(st<0)return 0;
@@ -175,8 +199,8 @@ static int recover_at14(int manual){
  int st=state7(ACTIVE,NULL);
  if(st<0||(st&&manual))return -1;
  if(!st&&!manual){discard_prepare12();return 0;}
- scratch=malloc(MAXFILE);if(!scratch)return -1;
- int ok=restore7(manual);free(scratch);return ok?1:-1;
+ scratch=installer_buffer23();if(!scratch)return -1;
+ int ok=restore7(manual);scratch=NULL;return ok?1:-1;
 }
 #ifndef SELF10
 /* Only the active, referenced rollback slot migrates. Old and new GUI
@@ -186,13 +210,13 @@ static int recover_at14(int manual){
 static int backups14(void){
  char p[64];
  if(!j7.version||(j7.exists>>N7))return 0;
- scratch=malloc(MAXFILE);if(!scratch)return 0;
+ scratch=installer_buffer23();if(!scratch)return 0;
  int ok=1;
  for(int i=0;i<N7&&ok;i++)if(j7.exists&(1u<<i)){
   slot7(p,i,'o');
   ok=matches7(p,j7.oldsz[i],j7.oldcrc[i]);
  }
- free(scratch);return ok;
+ scratch=NULL;return ok;
 }
 static void migrate_done14(void){
  select14(0);if(state7(DONE,NULL)!=0)return;
@@ -238,13 +262,14 @@ int nx_recover(int manual){
  select14(RUN_OLD14);
  return a||b;
 }
-static const char*apply7(const u8*z,u32 len,u32 version,u32 required){
+static const char*prepare7(const u8*z,u32 len,u32 version,u32 required){
  if(!required)return "Unknown HOS. Download only.";
  if(len<22||len>8*1024*1024||state7(ACTIVE,NULL)!=0)return "Invalid ZIP or pending recovery";
  const u8*end=z+len-22;
  if(rd(end)!=0x06054b50||rd(end+4)||word7(end+20)||word7(end+8)!=word7(end+10)||
     word7(end+10)>64||rd(end+16)>len-22||rd(end+12)!=len-22-rd(end+16))return "Unsupported ZIP layout";
  if(!discard_prepare12())return "Stale journal. Check SD.";
+ if(state7(DONE,NULL)!=0&&!valid7(DONE))return "Conflicting restore journal";
  memset(&j7,0,sizeof j7);j7.magic=MAGIC9;j7.version=version;
  char p[64];
  for(;j7.id<10000;j7.id++){
@@ -287,7 +312,8 @@ static const char*apply7(const u8*z,u32 len,u32 version,u32 required){
   if(i==N7-1){
 #ifdef SELF10
    if(size<65536||size>0x700000||rd(scratch+4)!=0x55475748||
-      rd(scratch+8)!=0x81000000+size||rd(scratch+12)!=0x81000000)
+      rd(scratch+8)!=0x81000000+size||rd(scratch+12)!=0x81000000||
+      (version>=0x00170000u&&(memcmp(scratch+16,"NX14NX23",8)||rd(scratch+24)!=version)))
      return "Invalid NX Boot GUI";
 #elif defined(HK9)
    if(size<0x120||size>0x2ff00||memcmp(scratch+0x118,"ICTC",4))return "Bad Hekate header";
@@ -313,19 +339,35 @@ static const char*apply7(const u8*z,u32 len,u32 version,u32 required){
   if(!st)continue;
   if(!read7(dest7[i],scratch,j7.oldsz[i]))return "Backup read failed";
 #ifdef SELF10
-  if(j7.oldsz[i]<16||rd(scratch+4)!=0x55475748||rd(scratch+8)!=0x81000000+j7.oldsz[i])return "Invalid current GUI";
-  if(state7(PATH14("rescue.bin"),NULL)==1&&f_unlink(PATH14("rescue.bin"))!=FR_OK)return "Rescue slot busy";
-  if(!put7(PATH14("rescue.bin"),scratch,j7.oldsz[i],crc7(scratch,j7.oldsz[i])))return "Rescue copy failed";
+  if(j7.oldsz[i]<16||j7.oldsz[i]>0x700000||rd(scratch+4)!=0x55475748||
+     rd(scratch+8)!=0x81000000+j7.oldsz[i]||rd(scratch+12)!=0x81000000)return "Invalid current GUI";
 #endif
   j7.exists|=1u<<i;j7.oldcrc[i]=crc7(scratch,j7.oldsz[i]);slot7(p,i,'o');
   if(!put7(p,scratch,j7.oldsz[i],j7.oldcrc[i]))return "Backup failed. Check SD space";
  }
 #ifdef SELF10
  if(!j7.exists)return "Original GUI missing";
+ /* Do not sacrifice an existing rescue image to a short write. A file
+  * that is not a recognizable GUI is a conflict, never a replacement. */
+ const char *rescue=PATH14("rescue.bin");
+ char saved[64];slot7(saved,0,'s');
+ if(!put7(saved,scratch,j7.oldsz[0],j7.oldcrc[0]))return "Rescue copy failed";
+ u32 rn=0;int rs=state7(rescue,&rn);
+ if(rs<0||(rs&&(rn<16||rn>0x700000||!read7(rescue,scratch,rn)||
+      rd(scratch+4)!=0x55475748||rd(scratch+8)!=0x81000000+rn||
+      rd(scratch+12)!=0x81000000||f_unlink(rescue)!=FR_OK)))return "Rescue slot busy";
+ if(f_rename(saved,rescue)!=FR_OK||!matches7(rescue,j7.oldsz[0],j7.oldcrc[0]))return "Rescue copy failed";
 #endif
  j7.check=crc7(&j7,sizeof j7-4);
  if(state7(TEMP,NULL)!=0)return "Stale journal. Check SD.";
- if(!put7(TEMP,&j7,sizeof j7,crc7(&j7,sizeof j7))||f_rename(TEMP,ACTIVE)!=FR_OK||!valid7(ACTIVE))return "Journal error. Restart NX Boot";
+ /* A partial journal in a per-attempt directory cannot poison TEMP. */
+ slot7(p,0,'j');
+ if(!put7(p,&j7,sizeof j7,crc7(&j7,sizeof j7))||f_rename(p,TEMP)!=FR_OK)return "Journal write failed";
+ return NULL;
+}
+static const char *commit7(void){
+ char p[64];
+ if(f_rename(TEMP,ACTIVE)!=FR_OK||!valid7(ACTIVE))return "Journal error. Restart NX Boot";
  SHOW("正在安装，请勿关机。");
  for(int i=0;i<N7;i++){
   slot7(p,i,'n');
@@ -349,6 +391,77 @@ const char *nx_apply(const u8*z,u32 n,u32 v,u32 required){
  select14(!RUN_OLD14);
  if(state7(ACTIVE,NULL)!=0)return "Pending recovery. Restart NX Boot";
  select14(RUN_OLD14);
- scratch=malloc(MAXFILE);if(!scratch)return "No extraction memory";
- const char*s=apply7(z,n,v,required);free(scratch);return s;
+ scratch=installer_buffer23();if(!scratch)return "No extraction memory";
+ const char*s=prepare7(z,n,v,required);
+ if(!s)s=commit7();
+ scratch=NULL;return s;
+}
+
+/* Estimate space in bytes before touching any destination. Include all ZIP
+ * members, backups, an extra GUI rescue copy and the largest restoration
+ * scratch file. Cluster rounding is accounted for by the batch planner. */
+static int plan23(const u8*z,u32 len){
+ if(len<22||len>8388608)return 0;
+ const u8 *end=z+len-22;
+ if(rd(end)!=0x06054b50||rd(end+16)>len-22||word7(end+10)>64)return 0;
+ const u8 *c=z+rd(end+16);
+ u32 needed=0,largest=0;
+ for(unsigned i=0;i<word7(end+10);i++){
+  if(end-c<46||rd(c)!=0x02014b50||rd(c+24)>MAXFILE)return 0;
+  u32 span=46+word7(c+28)+word7(c+30)+word7(c+32);
+  if(span>(u32)(end-c)||(needed+=rd(c+24))>64u*1024*1024)return 0;
+  c+=span;
+ }
+ if(c!=end||!needed)return 0;
+ for(int i=0;i<N7;i++){
+  u32 n=0;
+  if(state7(dest7[i],&n)<0)return 0;
+  needed+=n;
+  if(n>largest)largest=n;
+ }
+#ifdef SELF10
+ needed+=largest;
+#endif
+ return needed+largest+len;
+}
+static int ref23(const char *path,const Part23 *part){
+ return valid7(path)&&!memcmp(&j7,part->journal,sizeof j7);
+}
+static int operate23(int op,Part23 *part,const u8 *zip,u32 n,u32 version){
+ _Static_assert(sizeof j7<=sizeof part->journal,"batch slot too small");
+ if(op==STAGE23){
+  committed12=0;
+  if(prepare7(zip,n,version,1))return 0;
+  memcpy(part->journal,&j7,sizeof j7);return 1;
+ }
+ if(op==INSTALL23){
+  if(!ref23(TEMP,part)||!check_restore7(0,1))return 0;
+  commit7();return committed12;
+ }
+ /* Recovery can itself be interrupted. Distinguish an exact old journal
+  * from a still staged update, a committed update and an already undone
+  * one. Never roll back an unrelated earlier or later restore slot. */
+ int active=state7(ACTIVE,NULL),temp=state7(TEMP,NULL),done=state7(DONE,NULL);
+ if(active<0||temp<0||done<0||(active&&temp))return 0;
+ int ours=done&&ref23(DONE,part);
+ if(op==CHECK_MANUAL23)return ours&&!active&&!temp&&check_restore7(1,0);
+ if(active||temp){
+  if(ours||!ref23(active?ACTIVE:TEMP,part))return 0;
+  if(op==UNDO23)return active?restore7(0):f_unlink(TEMP)==FR_OK;
+  return check_restore7(0,temp);
+ }
+ if(ours)return op==UNDO23?restore7(1):check_restore7(1,0);
+ memcpy(&j7,part->journal,sizeof j7);
+ return j7.magic==MAGIC9&&j7.id<10000&&j7.check==crc7(&j7,sizeof j7-4)&&
+        check_restore7(0,1);
+}
+int nx_batch23(int op,Part23 *part,const u8 *zip,u32 n,u32 version){
+ crc_init();
+ select14(1);if(state7(ACTIVE,NULL)!=0)return 0;
+ select14(0);
+ if(op==PLAN23)return plan23(zip,n);
+ if(op==HAS23)return state7(ACTIVE,NULL)==0&&ref23(DONE,part);
+ scratch=installer_buffer23();if(!scratch)return 0;
+ int ok=operate23(op,part,zip,n,version);
+ scratch=NULL;return ok;
 }

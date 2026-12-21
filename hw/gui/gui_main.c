@@ -266,11 +266,34 @@ bool gui_inject_busy(void)
     return s_inj.touch_frames || s_inj.key_frames;
 }
 
+extern int launch_input23(int pressed);
+extern void launch_tick23(void);
+
+/* A countdown cancel belongs to the old page until the physical release.
+ * A screen swap may happen between any two LVGL input samples. */
+static bool cancel_press23(bool *blocked, bool down)
+{
+    if (*blocked) {
+        if (!down)
+            *blocked = false;
+        return true;
+    }
+    if (!down || !launch_input23(1))
+        return false;
+    *blocked = true;
+    return true;
+}
+
 static bool _touch_read(lv_indev_data_t *data)
 {
+    static bool wait_touch_up;
     /* Pressed for a few reads, then released: the release is the click. */
     if (s_inj.touch_frames) {
         s_inj.touch_frames--;
+        if (cancel_press23(&wait_touch_up, s_inj.touch_frames != 0)) {
+            data->state = LV_INDEV_STATE_REL;
+            return false;
+        }
         data->point.x = s_inj.x;
         data->point.y = s_inj.y;
         data->state = s_inj.touch_frames ? LV_INDEV_STATE_PR
@@ -282,6 +305,10 @@ static bool _touch_read(lv_indev_data_t *data)
         return false;
     }
     touch_poll(&s_touch);
+    if (cancel_press23(&wait_touch_up, s_touch.touch || s_touch.finger)) {
+        data->state = LV_INDEV_STATE_REL;
+        return false;
+    }
     /* A second finger takes a screenshot, as a third does in Nyx. */
     if (s_touch.finger >= 2) {
         gui_screenshot();
@@ -485,6 +512,9 @@ static bool _keys_read(lv_indev_data_t *data)
         }
     }
 
+    static bool wait_key_up;
+    if (cancel_press23(&wait_key_up, key != 0))
+        key = 0;
     /* A row move is the focus group's business, not a key for the focused
      * object, so LVGL is told nothing happened. Held, it repeats on the
      * walk's cadence. The screens that are one row of buttons have no row
@@ -643,7 +673,9 @@ void gui_fonts_init(void)
 /* R0 and R1 as hwtest.bin jumped here (gui/start.S). */
 u32 gui_boot_args[2];
 /* Old payloads know only nxwifi/gui.bin and its original rescue slot. */
-int legacy_gui14(void){return gui_boot_args[0]!=0x3431584eu;}
+int rescue_boot23(void){return gui_boot_args[0]==0x3332584eu;}
+int primary_boot23(void){return gui_boot_args[0]==0x334f584eu;}
+int legacy_gui14(void){return gui_boot_args[0]!=0x3431584eu&&!rescue_boot23()&&!primary_boot23();}
 
 void ipl_main(void)
 {
@@ -690,6 +722,7 @@ void ipl_main(void)
         }
         u32 t0 = get_tmr_us();
         lv_task_handler();
+        if(!s_pending)launch_tick23();
         if (s_dirty) {
             _present();
             _frame_stat(get_tmr_us() - t0);

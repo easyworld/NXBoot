@@ -8,6 +8,7 @@
  * BSSID, addresses, credentials, URL or token on the diagnostics screen. */
 typedef struct {
     unsigned available, automatic, directed, fallback, retried, catalog_retries;
+    unsigned switches; /* Other saved networks attempted in the same session. */
     unsigned has_ip, verified, ip_ms, ready_ms;
     unsigned radio, join, auth, dhcp, gateway, ntp, dns, tcp, tls, catalog;
     unsigned linked, keyed, synced, ntp_disabled, steps;

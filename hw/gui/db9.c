@@ -28,13 +28,25 @@ static unsigned disk9(const char*p){
  unsigned len=f_size(&f);int ok=f_size(&f)<=MAXDB&&f_read(&f,candidate9,len,&n)==FR_OK&&n==len;
  return f_close(&f)==FR_OK&&ok&&verify9(candidate9,n)?n:0;
 }
+static int preview23;
 void db_load9(void){
+ if(preview23)return;
  memcpy(active9,fallback9,sizeof fallback9);source9=-1;
  for(unsigned i=0;i<sizeof paths9/sizeof paths9[0];i++){
   unsigned n=disk9(paths9[i]);
   if(n&&get9(candidate9+4)>revision9()){memcpy(active9,candidate9,n);source9=i;}
  }
 }
+/* Preview a newer signed DB for the compatibility pass. Do not overwrite a
+ * disk cache until all components have a rollback slot. refresh12() needs
+ * the preview while probing BOOT0. End the preview on every exit. */
+int db_signed23(const unsigned char *b,unsigned n){return verify9(b,n);}
+int db_preview23(const unsigned char *b,unsigned n){
+ if(!verify9(b,n)||get9(b+4)<=revision9())return 0;
+ memcpy(active9,b,n);preview23=1;
+ return source9==1?2:1;
+}
+void db_end23(void){if(preview23){preview23=0;db_load9();}}
 const char*db_install9(const unsigned char*b,unsigned n){
  if(!verify9(b,n))return "验证失败，保留之前的规则。";
  db_load9();

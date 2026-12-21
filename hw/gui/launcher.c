@@ -14,15 +14,33 @@ extern int nx_recover(int);
 static int recovery,question;
 int expert11;
 static void advanced11(void);
+static void preferences_page23(void),welcome23(void),startup23(void),reminder23(lv_obj_t*);
+static void remember_target23(void),restore_page23(void),diagnose_page23(void),device_page23(void);
+static int first23=1,settings_error23,bad_settings23;
+/* Keep the wizard's caller across Wi-Fi, update and preference screens. */
+static enum { SETUP_NONE23, SETUP_FIRST23, SETUP_MANUAL23 } setup_run23;
+int setup_wifi23;
+static int repair_recover23(void);
+extern int batch_recover23(int),batch_backup23(void);
+extern void notice_stop23(void);
+extern int notice_poll23(void);
+extern unsigned notice_now23(void);
+extern int rescue_boot23(void),primary_boot23(void);
+static lv_res_t open_settings23(lv_obj_t*b){gui_show(preferences_page23);return LV_RES_INV;}
+static lv_res_t welcome_open23(lv_obj_t*b){setup_run23=SETUP_MANUAL23;gui_show(welcome23);return LV_RES_INV;}
+static lv_res_t diagnose23(lv_obj_t*b){gui_show(diagnose_page23);return LV_RES_INV;}
+static lv_res_t device23(lv_obj_t*b){gui_show(device_page23);return LV_RES_INV;}
+static lv_res_t restore23(lv_obj_t*b){gui_show(restore_page23);return LV_RES_INV;}
 static const char *apps11[4]={"Atmosphere","Hekate","兼容性数据","NX Boot"};
 
 unsigned component9;
 extern int self_recover(int);
 extern unsigned latest10(unsigned);
 extern void load10(void);
-#define SELFVER 0x00100300u
+#define SELFVER 0x00170200u
 static unsigned on_sd12=SELFVER;
-void self_version12(unsigned v){on_sd12=v;}
+static int switched_gui23;
+void self_version12(unsigned v){on_sd12=v;switched_gui23=1;}
 extern void db_load9(void);
 extern unsigned range9(const unsigned char*,unsigned*),revision9(void);
 extern int support15(unsigned,unsigned,unsigned,unsigned,unsigned),hk_recover(int);
@@ -287,13 +305,16 @@ static lv_res_t update_choice(lv_obj_t*b,const char*t){
  else if(go){
   lv_label_set_text(msg,"正在恢复备份，请勿断电。");gui_refresh_now();
   int ok=component9==3?self_recover(1):component9?hk_recover(1):nx_recover(1);
-  if(ok==1)gui_show(gui_launcher);
+  if(ok==1){if(component9==3)switched_gui23=1;gui_show(gui_launcher);}
   else {recovery=-1;lv_label_set_text(msg,"备份不可用或文件已更改，请重启。");}
  }
  return LV_RES_INV;
 }
 static lv_res_t prompt7(int op){
  if(recovery<0){lv_label_set_text(msg,"请检查 SD 卡并重启。");return LV_RES_OK;}
+ if(op==1&&component9==3&&(!on_sd12||rescue_boot23()||switched_gui23)){
+  lv_label_set_text(msg,"请先从 SD 卡正常重启 NX Boot，再更新界面。");return LV_RES_OK;
+ }
  if(op==1&&!nx_required){lv_label_set_text(msg,"无法识别系统版本，请先检查更新。");return LV_RES_OK;}
  question=op;
  static const char*buttons[]={"\221取消","\221继续",""};
@@ -326,6 +347,7 @@ static lv_res_t confirm(lv_obj_t*b,const char*txt){
      free(data);lv_label_set_text(msg,"启动目标已改变，已取消。");gui_mbox_close(b);return LV_RES_INV;
     }
    }
+   remember_target23();
    gui_dbg_end();gui_clock_fast(false);ram_payload_run(data,size);
   }
  }
@@ -372,15 +394,17 @@ static const Reason13* reason13(unsigned which,const Target*t){
  return &ok13;
 }
 static lv_res_t dismiss13(lv_obj_t*b,const char*t){
- (void)t;gui_mbox_close(b);return LV_RES_INV;
+ int fix=!strcmp(t,"查看修复");gui_mbox_close(b);
+ if(fix)gui_show(diagnose_page23);
+ return LV_RES_INV;
 }
 static lv_res_t explain13(const Reason13*r){
- static const char*buttons[]={"\221知道了",""};
+ static const char*buttons[]={"\221返回","\221查看修复",""};
  gui_mbox(r->help,buttons,dismiss13);return LV_RES_OK;
 }
 static lv_res_t ask(lv_obj_t*b){
  for(pending=0;pending<5;pending++)if(actions[pending]==b)break;
- if(recovery<0){lv_label_set_text(msg,"需要恢复备份，请重启。");return LV_RES_OK;}
+ if(recovery<0&&pending!=0){lv_label_set_text(msg,"需要恢复备份，请重启。");return LV_RES_OK;}
  if(pending>=5)return LV_RES_OK;
  if(pending==1||pending==3){
   const Reason13*r=reason13(pending,NULL);
@@ -483,8 +507,10 @@ static lv_res_t unavailable8(lv_obj_t*b){
  lv_label_set_text(msg,"未找到备份。");return LV_RES_OK;
 }
 static int recover_all(void){
+ int b=batch_recover23(0);if(b<0)return -1;
+ int r=repair_recover23();if(r<0)return -1;
  int a=nx_recover(0),h=hk_recover(0),x=self_recover(0);
- return a<0||h<0||x<0?-1:a||h||x;
+ return a<0||h<0||x<0?-1:b||r||a||h||x;
 }
 static void read_versions(void){
  recovery=-1;nx_required=nx_installed=nx_install=0;hkver=nt=ams=limit=0;
@@ -494,6 +520,11 @@ static void read_versions(void){
  migrate14();
  extern void recover_time13(void);recover_time13();
  recovery=recover_all();db_load9();load10();hkver=hk_scan();package();
+ u8 head[28];
+ on_sd12=0;
+ if(!rescue_boot23()&&!switched_gui23&&read_at(legacy_gui14()?"nxwifi/gui.bin":"nxboot/gui.bin",0,head,sizeof head)&&
+    !memcmp(head+4,"HWGU",4)&&!memcmp(head+16,"NX14NX23",8)&&get32le(head+24)==SELFVER)
+   on_sd12=SELFVER;
  sysver(&real15);enumerate9();entries();scan_extra();
  if(real15.lo)nx_required=1;
  for(unsigned i=0;i<nt;i++)if(targets[i].hos.lo)nx_required=1;
@@ -559,8 +590,10 @@ static lv_res_t detail_page11(lv_obj_t*b){detail11=1;page9=0;gui_show(show_targe
 static lv_res_t select9(lv_obj_t*b){detail11=0;page9=0;gui_show(show_targets);return LV_RES_INV;}
 
 static lv_res_t hw11(lv_obj_t*b){gui_show(gui_home);return LV_RES_INV;}
+unsigned batch_start23,batch_elapsed23;
 static lv_res_t basic11(lv_obj_t*b){
  if(recovery<0){lv_label_set_text(msg,"请检查 SD 卡并重启。");return LV_RES_OK;}
+ batch_start23=get_tmr_ms();batch_elapsed23=0;
  expert11=0;component9=4;nx_install=1;
  gui_show(gui_wifi_scan);return LV_RES_INV;
 }
@@ -570,7 +603,13 @@ static lv_res_t check11(lv_obj_t*b){
  component9=2;nx_install=0;gui_show(gui_wifi_scan);return LV_RES_INV;
 }
 void gui_sources14(void);
+void connect_only23(int force_scan){
+ setup_wifi23=force_scan?2:1;expert11=0;component9=2;nx_install=0;
+ gui_show(gui_wifi_scan);
+}
 void wifi_back11(void){
+ if(setup_wifi23){int add=setup_wifi23==2;setup_wifi23=0;if(add)gui_network13();else welcome23();return;}
+ if(setup_run23){welcome23();return;}
  if(component9==5){gui_sources14();return;}
  if(component9==4||!expert11)gui_launcher();
  else if(component9==2)gui_updates();
@@ -650,20 +689,34 @@ void advanced_back13(void){advanced11();}
 static lv_res_t network13(lv_obj_t*b){
  (void)b;gui_show(gui_network13);return LV_RES_INV;
 }
+static lv_obj_t*tool23(lv_obj_t*w,int col,int row,const char*ic,const char*title,const char*note,lv_color_t color,lv_action_t fn){
+ lv_obj_t*b=key8(w,52+col*600,143+row*89,576,80,fn);
+ txt8(b,&gui_icons_30,color,ic,23,25);
+ txt8(b,&gui_font_25,GUI_COL_TEXT,title,78,23);
+ txt8(b,&gui_font_20,DIM8,note,282,27);
+ txt8(b,&gui_icons_20,DIM8,ICON_RIGHT,524,27);
+ return b;
+}
 static void advanced11(void){
+ int from_setup=setup_run23==SETUP_MANUAL23;
+ setup_run23=SETUP_NONE23;setup_wifi23=0;
  lv_obj_t*w=page8("高级选项",0);component9=0;expert11=1;read_versions();
  char av[38],hv[38],v[196];format11(av,ams);format11(hv,hkver);
  s_printf(v,"AMS %s    /    Hekate %s",av,hv);
  heading8(w,"启动与维护",v);
- actions[0]=row11(w,52,158,576,ICON_COGS,"Hekate","进入引导菜单",MINT8,ask);
- row11(w,652,158,576,ICON_WIFI,"网络与时间","自动连接、时间同步和下载源",BLUE8,network13);
- row11(w,52,288,576,ICON_LIST,"其他启动工具","选择 SD 卡中的 payload",BLUE8,files_open8);
- row11(w,652,288,576,ICON_REFRESH,"单项更新","单独下载、安装或恢复备份",BLUE8,manage11);
- row11(w,52,418,576,ICON_WRENCH,"硬件检测","打开英文工具箱",DIM8,hw11);
- row11(w,652,418,576,ICON_SDCARD,"虚拟系统详情","查看每个系统的兼容性",MINT8,detail_page11);
+ actions[0]=tool23(w,0,0,ICON_COGS,"Hekate","进入引导菜单",MINT8,ask);
+ tool23(w,1,0,ICON_WIFI,"网络与时间","Wi-Fi、时区和下载源",BLUE8,network13);
+ tool23(w,0,1,ICON_PLAY,"启动设置","默认系统和更新提醒",MINT8,open_settings23);
+ tool23(w,1,1,ICON_REFRESH,"单项更新","安装、重装或回滚",BLUE8,manage11);
+ tool23(w,0,2,ICON_LIST,"其他启动工具","运行 SD 卡上的工具",MINT8,files_open8);
+ tool23(w,1,2,ICON_WRENCH,"诊断与修复","检查启动问题",GOLD8,diagnose23);
+ tool23(w,0,3,ICON_SDCARD,"虚拟系统详情","查看各系统兼容性",MINT8,detail_page11);
+ tool23(w,1,3,ICON_SHIELD,"整批恢复","撤销上次一键更新",GOLD8,restore23);
+ lv_obj_t*wizard=tool23(w,0,4,ICON_HOME,"设置向导","重新进行初始设置",BLUE8,welcome_open23);
+ tool23(w,1,4,ICON_INFO,"设备与存储","硬件检测和清理",BLUE8,device23);
  char status[64],hos[80];both9(status,&real15);hos_line15(hos,&real15);
  s_printf(v,"主机   %s    /    %s",hos,status);footer8(w,v);
- lv_group_focus_obj(actions[0]);
+ lv_group_focus_obj(from_setup?wizard:actions[0]);
 }
 static lv_res_t emu11(lv_obj_t*b){
  detail11=0;
@@ -671,11 +724,32 @@ static lv_res_t emu11(lv_obj_t*b){
  if(nt==1){emurows[0]=b;page9=0;return pick9(b);}
  return select9(b);
 }
+#include "start23.h"
 void gui_launcher(void){
- lv_obj_t*w=page8("NX Boot    /    0.16.3",1);
+ if(first23){
+  first23=0;expert11=0;component9=0;read_versions();
+  int status=preferences23();bad_settings23=status<0;
+  if(!status&&!recovery&&on_sd12==SELFVER&&!rescue_boot23()){setup_run23=SETUP_FIRST23;welcome23();return;}
+  if(status>0&&prefs23.seconds&&!recovery&&primary_boot23()&&on_sd12==SELFVER){
+   unsigned index;
+   if(resolve23(preferred23(),&index)){choice=index;startup23();return;}
+  }
+ }else{expert11=0;component9=0;read_versions();}
+ setup_run23=SETUP_NONE23;setup_wifi23=0;
+ lv_obj_t*w=page8("NX Boot    /    0.23.2",1);
  gui_set_back(advanced11);
- expert11=0;component9=0;read_versions();
- heading8(w,"选择要进入的系统","");
+ unsigned def=0;
+ const Destination23*d=preferred23();
+ int valid=resolve23(d,&def);
+ char target[128]={0};
+ if(valid){
+  char short_name[23]={0};
+  if(d->kind==2){memcpy(short_name,d->path+7,19);if(strlen(d->path+7)>19)strcpy(short_name+19,"...");}
+  s_printf(target,"默认    %s  %s",names[d->kind],short_name);
+ }
+ else if(d->kind)strcpy(target,"默认目标有变化，请重新选择");
+ for(char*q=target;*q;q++)if(*q=='#')*q='_';
+ heading8(w,"选择要进入的系统",target);
  const Reason13*sys=reason13(1,NULL),*stock=reason13(3,NULL);
  const Reason13*emu=reason13(2,nt?&targets[0]:NULL);
  unsigned count=0;
@@ -696,8 +770,9 @@ void gui_launcher(void){
  actions[1]=tile8(w,1,ICON_CHIP,"真实系统","在主机存储上运行自制软件",sysline,sys->label,sys->help?GOLD8:MINT8,ask);
  actions[3]=tile8(w,2,ICON_SHIELD,"原版系统","使用主机内置的官方系统",sysline,stock->label,stock->help?GOLD8:BLUE8,ask);
  lv_obj_t*check=row11(w,52,463,1176,ICON_WIFI,"一键更新","自动检查并更新 SD 卡上的软件，不升级主机系统",MINT8,basic11);
- footer8(w,recovery>0?"已恢复上次备份，请重新检查启动项。":!count||sys->help||stock->help?"点按黄色图标可查看原因和处理方法。":"");
- lv_group_focus_obj(count?actions[2]:stock->help?check:actions[3]);
+ footer8(w,bad_settings23?"启动偏好已暂停，请到高级选项检查启动设置。":settings_error23?"启动设置未保存，请检查 SD 卡。":rescue_boot23()?"当前为救援模式，自动启动与后台检查已暂停。":!primary_boot23()?"请同时更新 NXBoot.bin，才能启用自动启动和后台检查。":recovery>0?"已恢复上次备份，请重新检查启动项。":!count||sys->help||stock->help?"点按黄色图标可查看原因和处理方法。":"");
+ lv_group_focus_obj(valid?actions[d->kind]:count?actions[2]:stock->help?check:actions[3]);
+ if(!recovery&&primary_boot23()&&on_sd12==SELFVER)reminder23(check);
 }
 
 extern int network_info13(char*,int*,int*,char*);
@@ -731,21 +806,7 @@ static lv_res_t change13(lv_obj_t*b){
  lv_label_set_text(msg,"设置已保存，下次联网时生效。");
  return LV_RES_OK;
 }
-static lv_res_t erase_choice13(lv_obj_t*b,const char*t){
- int go=!strcmp(t,"忘记");gui_mbox_close(b);
- if(go){
-  if(network_forget13())gui_show(gui_network13);
-  else lv_label_set_text(msg,"未能删除连接信息，请检查 SD 卡。");
- }
- return LV_RES_INV;
-}
-static lv_res_t eraseAsk13(lv_obj_t*b){
- (void)b;
- if(!has13){lv_label_set_text(msg,"连接 Wi-Fi 时选择「记住并连接」即可。");return LV_RES_OK;}
- static const char*labels[]={"\221取消","\221忘记",""};
- gui_mbox("忘记此网络？\n下次连接时需重新输入密码。",labels,erase_choice13);
- return LV_RES_OK;
-}
+#include "networks23_ui.h"
 static lv_res_t sources14(lv_obj_t*b){(void)b;gui_show(gui_sources14);return LV_RES_INV;}
 static void duration16(lv_obj_t*w,int col,int row,const char*name,unsigned ms,int valid){
  int x=col?688:52,y=row<5?224+row*56:148;
@@ -765,7 +826,7 @@ static void timings16(void){
   footer8(w,"连接详情只在本次开机时保留。");
   return;
  }
- const char*path=d->retried?"已使用兼容重试":d->fallback?"已切换到常规连接":d->directed?"优先使用上次信道":
+ const char*path=d->switches?"已尝试备用网络":d->retried?"已使用兼容重试":d->fallback?"已切换到常规连接":d->directed?"优先使用上次信道":
                   d->automatic?"自动连接":"手动连接";
  char note[132];
  s_printf(note,"%s    /    连接重试 %d 次    /    更新检查重试 %d 次",path,d->retried,d->catalog_retries);
@@ -783,13 +844,16 @@ static void timings16(void){
  duration16(w,1,2,"TCP 连接",d->tcp,d->steps&2);
  duration16(w,1,3,"TLS 验证",d->tls,d->steps&4);
  duration16(w,1,4,"更新检查",d->catalog,d->catalog||d->verified);
- txt8(w,&gui_font_20,DIM8,"总用时从开始连接算起，含重试。各项用时只显示最后一次连接。",52,533);
+ char elapsed[142];
+ if(batch_elapsed23)s_printf(elapsed,"一键更新    从点按到显示结果共 %d.%d 秒，含操作等待。",batch_elapsed23/1000,(batch_elapsed23%1000)/100);
+ else strcpy(elapsed,"总用时从开始连接算起，含重试。各项用时只显示最后一次连接。");
+ txt8(w,&gui_font_20,DIM8,elapsed,52,533);
  if(d->issue||d->first_issue){
   static const char*stage[]={"已获取地址","无线启动失败","关联失败","认证失败","发送失败",
           "未收到 DHCP OFFER","未收到 DHCP ACK","连接中断","网关或 DNS 不可用"};
   char line[196];
   const char*last=d->issue?stage[d->issue]:d->has_ip?stage[0]:"未完成";
-  if(d->retried)s_printf(line,"首次    %s     /     兼容重试    %s     /     发送失败 %d 次",stage[d->first_issue],last,d->tx_errors);
+  if(d->retried&&!d->switches)s_printf(line,"首次    %s     /     兼容重试    %s     /     发送失败 %d 次",stage[d->first_issue],last,d->tx_errors);
   else s_printf(line,"%s     /     发送失败 %d 次",last,d->tx_errors);
   footer8(w,line);
  }else footer8(w,"更新检查已含 DNS、TCP 和 TLS 时间。DNS 可与对时同时进行。");
@@ -801,14 +865,14 @@ void gui_network13(void){
  gui_win_btn(w,ICON_WIFI " 连接详情",show_timings16);
  char ssid[70],time[128];
  has13=network_info13(ssid,&disable13,&settingZone13,time);
- heading8(w,"Wi-Fi",has13>0?"已记住一个网络":has13<0?"连接信息不可用":"尚未记住网络");
+ heading8(w,"Wi-Fi",has13>0?"已保存网络":has13<0?"连接信息不可用":"尚未记住网络");
  autoKey13=key8(w,52,148,576,112,change13);
  txt8(autoKey13,&gui_font_25,GUI_COL_TEXT,"自动连接",28,19);
  autoLabel13=txt8(autoKey13,&gui_font_20,MINT8,"",438,21);
  txt8(autoKey13,&gui_font_20,DIM8,"进入更新页面时连接，离线启动不受影响",28,66);
  lv_obj_t*r=key8(w,652,148,576,112,eraseAsk13);
- txt8(r,&gui_font_25,GUI_COL_TEXT,"忘记网络",28,19);
- txt8(r,&gui_font_20,has13<0?GOLD8:DIM8,has13>0?ssid:has13<0?"清除当前 SD 卡上的连接信息":"连接时可选择记住网络",28,66);
+ txt8(r,&gui_font_25,GUI_COL_TEXT,"管理网络",28,19);
+ txt8(r,&gui_font_20,has13<0?GOLD8:DIM8,has13>0?ssid:has13<0?"清除当前 SD 卡上的连接信息":"添加或移除网络",28,66);
  txt8(w,&gui_font_30,GUI_COL_TEXT,"Hekate 时间同步",52,306);
  zoneLabel13=txt8(w,&gui_font_25,MINT8,"",404,308);
  render_zone13();
@@ -859,3 +923,7 @@ void gui_sources14(void){
  footer8(w,valid14?"私人令牌请在 SD:/nxboot/config.ini 设置。修改地址会清除旧令牌。":"请检查 SD:/nxboot/config.ini，原文件已保留。");
  lv_group_focus_obj(actions[active14?1:0]);
 }
+
+#include "pages23.h"
+#include "maintenance23.h"
+#include "repair23.h"

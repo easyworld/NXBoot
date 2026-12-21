@@ -431,6 +431,12 @@ static int cache_save(const wlanfw_t *w){
     return 1;
 }
 
+/* Never traverse system storage or migrate files for an idle check. */
+int cache_only23(wlanfw_t *out){
+    if(load_pair14(out,WF_PATH,NV_PATH)!=1)return 0;
+    out->source="SD / nxboot";
+    return 1;
+}
 static int cache_load(wlanfw_t *out){
     int primary=load_pair14(out,WF_PATH,NV_PATH);
     if(primary==1){

@@ -27,14 +27,14 @@ dist/
 
 ## 打包与验证
 
-在构建完成后执行 `python3 -B tools/package.py`，在 `dist/` 下生成 SD 与 GUI 两个 ZIP。打包前会核对启动器显示版本、内部版本号，以及客户端和自建镜像的发布地址。以下 SHA-256 校验值适用于 v0.16.3。
+在构建完成后执行 `python3 -B tools/package.py`，在 `dist/` 下生成 SD 与 GUI 两个 ZIP。打包前会核对启动器显示版本、内部版本号，以及客户端和自建镜像的发布地址。以下 SHA-256 校验值适用于 v0.23.2 测试构建。
 
 | 文件 | SHA-256 |
 | --- | --- |
-| `bootloader/payloads/NXBoot.bin` | `6f4aeaf099764d60d38177cbeeb2b462e7f02bfbb246d784b7acdef28397bc15` |
-| `nxboot/gui.bin` | `2451ae024705dca9247f47f9077b6ec6c2853e46a93930852ab0624ee814d8d2` |
-| `NXBoot-0.16.3-SD.zip` | `0a3320ed8c55946cb71995268f0967e2a4eccce666ad5a729e0c9c370d3ec258` |
-| `NXBoot-0.16.3-GUI.zip` | `b58e5b1a4f66b2dfa2cdd8411dae6f79bc03ad5befc7da1b6fda5b6eb22231a2` |
+| `bootloader/payloads/NXBoot.bin` | `b6291933094b6d9ff2e02e05807670fa602293d01c5ddbc927a7ceda53844cf5` |
+| `nxboot/gui.bin` | `622dd6b0b65cb3cbb99bf513db4ed71bf5845e9cf50d69f4f84764f520165fbf` |
+| `NXBoot-0.23.2-SD.zip` | `f38a43fb443c5922e92f6e2a0d2dc82ce1e11e753795a36af7b214a3970df0f4` |
+| `NXBoot-0.23.2-GUI.zip` | `5a0deeab35f4b85c0c2d76e7fbc0f2a5b564a098ab37be4026a57df968a7e3a6` |
 
 主分支打包脚本统一使用 FAT 标记。直接运行 v0.16.0 标签中的打包脚本时，ZIP 的创建系统字段取决于运行平台，跨平台比对时请校验解压后的文件。
 
@@ -56,6 +56,12 @@ python3 -B tests/reconnect15test.py
 python3 -B tests/join16test.py
 python3 -B tests/ntp16test.py
 python3 -B tests/timing16test.py
+python3 -B tests/launch23test.py
+python3 -B tests/press23test.py
+python3 -B tests/wizard23test.py
+python3 -B tests/networks23test.py
+python3 -B tests/maintenance23test.py
+python3 -B tests/batch23test.py
 gcc -O2 -DNET_HOST -fsanitize=undefined -fno-sanitize-recover=all \
   hw/host_tools/test_net.c hw/cpu_wifi/net.c -o /tmp/nxboot-test-net
 /tmp/nxboot-test-net
@@ -70,6 +76,10 @@ python3 -B -m unittest discover -s deploy/mirror -v
 | --- | --- |
 | [hw/gui/launcher.c](../hw/gui/launcher.c) | 主页、版本检测、启动目标与交接 |
 | [hw/gui/gui_wifi.c](../hw/gui/gui_wifi.c) | 连接界面、下载状态和网络偏好 |
+| [start23.h](../hw/gui/start23.h)、[pages23.h](../hw/gui/pages23.h)、[notice23.h](../hw/gui/notice23.h) | 启动偏好、向导、倒计时与空闲检查 |
+| [networks23.h](../hw/gui/networks23.h)、[networks23_ui.h](../hw/gui/networks23_ui.h) | 多网络与优先级 |
+| [repair23.h](../hw/gui/repair23.h)、[maintenance23.h](../hw/gui/maintenance23.h) | 启动项修复及存储维护 |
+| [batch23.h](../hw/gui/batch23.h)、[batch23_ops.h](../hw/gui/batch23_ops.h) | 多组件更新、故障恢复与撤销 |
 | [hw/cpu_wifi](../hw/cpu_wifi/) | 无线通信和网络状态机 |
 | [download.c](../download.c) | 对时、HTTPS、签名清单、断点续传和组件校验 |
 | [database](../database/) | 离线兼容性规则、数据库和发布公钥 |

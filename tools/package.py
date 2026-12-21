@@ -48,5 +48,8 @@ if __name__ == '__main__':
     for src, dst in [('database/compat.db', SD[2]), ('config.example.ini', SD[3])]:
         if (ROOT / src).read_bytes() != (DIST / dst).read_bytes():
             raise ValueError('Use the public build inputs for ' + dst)
+    gui = (DIST / GUI).read_bytes()
+    if gui[20:24] != b'NX23' or gui[24:28][::-1] != bytes(map(int, release_version().split('.'))) + b'\0':
+        raise ValueError('Unexpected GUI header or version')
     package('SD', SD)
     package('GUI', [GUI])

@@ -337,7 +337,7 @@ static void _boot_error(enum boot_error error)
 #define GUI_MAGIC 0x55475748u   /* "HWGU" */
 #define GUI_NX14  0x3431584eu   /* SD path handoff supported */
 
-static enum boot_error _try_gui(const char *path, bool nxboot)
+static enum boot_error _try_gui(const char *path, bool nxboot, bool rescue)
 {
     FILINFO fi;
     FRESULT status = f_stat(path, &fi);
@@ -367,6 +367,8 @@ static enum boot_error _try_gui(const char *path, bool nxboot)
     }
 
     u32 args = nxboot && size >= 20 && img[4] == GUI_NX14 ? GUI_NX14 : GUI_ARGS_MAGIC;
+    if(args==GUI_NX14&&size>=24&&img[5]==0x3332584eu)
+        args=rescue?0x3332584eu:0x334f584eu; /* positive primary GUI hand-off */
     u32 panel = display_get_verbose_panel_id();
     u32 dst = img[3];
     sd_end();
@@ -400,7 +402,7 @@ static enum boot_error _load_gui(bool force_rescue)
         bool rescue = force_rescue || f_stat(journals[dir], &pending) == FR_OK;
         for (unsigned attempt = 0; attempt < 2; attempt++) {
             unsigned slot = attempt ^ rescue;
-            enum boot_error error = _try_gui(images[dir][slot], dir == 0);
+            enum boot_error error = _try_gui(images[dir][slot], dir == 0, slot || rescue);
             if (error == BOOT_RETURNED)
                 return error;
             /* Missing optional backups must not obscure a corrupt main file. */
