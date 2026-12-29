@@ -27,7 +27,7 @@ def fixture(serial=10, versions=(1, 1, 1), revision=2, db=None):
         major, minor, patchlevel = (version, 0, 0) if isinstance(version, int) else version
         v = '{}.{}.{}'.format(major, minor, patchlevel)
         number = major << 24 | minor << 16 | patchlevel << 8
-        name = ['Atmosphere-' + v, 'Hekate-' + v, 'NXBoot-' + v + '-GUI'][i] + '.zip'
+        name = ['Atmosphere-' + v, 'hekate_ctcaer_' + v + '_Nyx_1.9.5_sc', 'NXBoot-' + v + '-GUI'][i] + '.zip'
         url = 'https://github.com/{}/releases/download/{}{}/{}'.format(repo, 'v' if i else '', v, name)
         data = files[name] = bytes([major, i]) * 32768
         raw += struct.pack('<II32s256s', number, len(data), sha256(data).digest(), url.encode())
@@ -66,6 +66,8 @@ class SignatureTest(unittest.TestCase):
             self.assertEqual(data['entries'][2]['url'],
                              'https://github.com/easyworld/NXBoot/releases/download/'
                              'v0.16.0/NXBoot-0.16.0-GUI.zip')
+            with self.assertRaisesRegex(sync.Invalid, 'Simplified Chinese'):
+                sync.decode(sign(raw[:-64].replace(b'_sc.zip', b'_tc.zip')))
             for payload in (raw, data['db']):
                 with self.assertRaises(sync.Invalid):
                     sync.verify(payload[:18] + bytes([payload[18] ^ 1]) + payload[19:])
@@ -171,6 +173,25 @@ class MirrorTest(unittest.TestCase):
             for item in self.old['entries']:
                 self.assertEqual(sync.obtain(item, self.inbox), self.files[item['name']])
             network.assert_not_called()
+
+    def test_release_api_retry(self):
+        item = self.old['entries'][1]
+        base = 'https://api.github.com/repos/easyworld/hekate/releases/'
+        tag = item['url'].split('/')[-2]
+        asset = dict(id=91, name=item['name'], size=item['size'])
+        metadata = json.dumps(dict(tag_name=tag, assets=[asset])).encode()
+        data = self.files[item['name']]
+        with patch.object(sync, 'fetch', side_effect=[OSError(), metadata, data]) as fetch:
+            self.assertEqual(sync.obtain(item, None), data)
+            self.assertEqual(fetch.call_args_list[1][0][0], base + 'tags/' + tag)
+            fetch.assert_called_with(base + 'assets/91', len(data), asset=True, api=True)
+        with patch.object(sync, 'fetch', side_effect=[OSError(), metadata, bytes(len(data))]):
+            with self.assertRaises(sync.Invalid):
+                sync.obtain(item, None)
+        asset['name'] = 'other.zip'
+        with patch.object(sync, 'fetch', return_value=json.dumps(dict(tag_name=tag, assets=[asset]))):
+            with self.assertRaises(sync.Invalid):
+                sync.api_asset(item)
 
     def test_online_export_and_fallback(self):
         out = self.root / 'export'

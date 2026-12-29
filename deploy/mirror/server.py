@@ -110,8 +110,8 @@ class Handler(BaseHTTPRequestHandler):
     def do_GET(self):
         values = self.headers.get_all('Authorization', [])
         auth = BEARER.fullmatch(values[0]) if len(values) == 1 else None
-        if not auth or not hmac.compare_digest(
-                hashlib.sha256(auth.group(1).encode('ascii')).digest(), self.server.digest):
+        if self.server.digest is not None and (not auth or not hmac.compare_digest(
+                hashlib.sha256(auth.group(1).encode('ascii')).digest(), self.server.digest)):
             return self.reply(401)
         route = WIRE.fullmatch(self.path)
         if not route or self.requestline.split()[1] != self.path:
@@ -163,10 +163,12 @@ def run():
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError:
             raise SystemExit('Another mirror process is already running')
-        stored = (BASE / 'download.sha256').read_bytes().strip()
-        if not re.fullmatch(b'[0-9a-f]{64}', stored):
-            raise SystemExit('Invalid download token hash')
-        digest = bytes.fromhex(stored.decode('ascii'))
+        digest = None
+        if os.environ.get('NXBOOT_PUBLIC_READ') != '1':
+            stored = (BASE / 'download.sha256').read_bytes().strip()
+            if not re.fullmatch(b'[0-9a-f]{64}', stored):
+                raise SystemExit('Invalid download token hash')
+            digest = bytes.fromhex(stored.decode('ascii'))
         if SOCKET.exists() and stat.S_ISSOCK(SOCKET.lstat().st_mode):
             SOCKET.unlink()
         with Origin(str(SOCKET), digest) as origin:

@@ -35,9 +35,13 @@ class DownloadTest(unittest.TestCase):
             f = self.public / name
             f.parent.mkdir(parents=True, exist_ok=True)
             f.write_bytes(self.payload)
+        self.start('0')
+
+    def start(self, public_read):
         self.process = subprocess.Popen(
             [sys.executable, '-IB', str(Path(__file__).with_name('server.py').resolve())],
-            env=dict(os.environ, NXBOOT_DATA_DIR=str(self.data), NXBOOT_SOCKET=str(self.socket)))
+            env=dict(os.environ, NXBOOT_PUBLIC_READ=public_read,
+                     NXBOOT_DATA_DIR=str(self.data), NXBOOT_SOCKET=str(self.socket)))
         self.addCleanup(self.stop)
         for _ in range(200):
             if self.process.poll() is not None:
@@ -68,6 +72,15 @@ class DownloadTest(unittest.TestCase):
                 self.assertNotIn('Content-Encoding', response.headers)
                 self.assertIn('no-store', response.headers['Cache-Control'])
                 return response.status, response.headers, response.read()
+
+    def test_public_read(self):
+        self.stop()
+        self.socket.unlink(missing_ok=True)
+        (self.data / 'download.sha256').unlink()
+        self.start('1')
+        self.assertEqual(self.request(auth=False)[0], 200)
+        self.assertEqual(self.request(method='POST', auth=False)[0], 405)
+        self.assertEqual(self.request('/nxboot/unknown', auth=False)[0], 404)
 
     def test_bearer_required(self):
         for auth, extra in ((False, []), (False, ['Authorization: Bearer ' + self.digest]),

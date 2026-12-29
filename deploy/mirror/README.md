@@ -2,6 +2,12 @@
 
 [安装、配置和验证](../../docs/self-hosting.md) · [客户端使用指南](../../docs/usage.md)
 
+本版同步器使用 NXBoot-Database 的 `catalog-sc.bin`，仅接受 `easyworld/hekate` 的简体中文 `_sc.zip`。客户端访问路径仍为 `/nxboot/catalog.bin`。0.23.3 及更早版本会拒绝新版清单，请为旧客户端保留原下载源。
+
+同步器优先访问签名清单指定的 GitHub Release。连接失败时通过 GitHub API 按仓库、标签、文件名和大小查找资源。两种方式都校验清单内的 SHA-256，失败时保留原快照。
+
+默认需要下载令牌。仅在计划公开分发时，给 `nxboot-mirror.service` 设置 `Environment=NXBOOT_PUBLIC_READ=1`，这会允许任何能访问该服务的人下载清单和组件。私有镜像请保持默认值。
+
 | 文件 | 运行位置 | 用途 |
 | --- | --- | --- |
 | `client.py` | 个人电脑 | 生成 SD 卡配置和服务器令牌摘要，检查 HTTPS 下载与续传 |

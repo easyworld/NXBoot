@@ -26,11 +26,11 @@ from urllib.parse import urlsplit
 ROOT = Path(os.environ.get('NXBOOT_DATA_DIR', '/var/lib/nxboot-mirror')).resolve()
 PUBLISHER = 'MCowBQYDK2VwAyEA/8wA6wIys67i3GyYrAVMtcM/XzekGSUdXTEt4xeWyvg='
 SOURCES = {
-    'api': 'https://api.github.com/repos/easyworld/NXBoot-Database/contents/catalog.bin',
-    'github': 'https://raw.githubusercontent.com/easyworld/NXBoot-Database/main/catalog.bin',
-    'jsdelivr': 'https://cdn.jsdelivr.net/gh/easyworld/NXBoot-Database@main/catalog.bin',
+    'api': 'https://api.github.com/repos/easyworld/NXBoot-Database/contents/catalog-sc.bin',
+    'github': 'https://raw.githubusercontent.com/easyworld/NXBoot-Database/main/catalog-sc.bin',
+    'jsdelivr': 'https://cdn.jsdelivr.net/gh/easyworld/NXBoot-Database@main/catalog-sc.bin',
 }
-REPOS = ('Atmosphere-NX/Atmosphere', 'CTCaer/hekate', 'easyworld/NXBoot')
+REPOS = ('Atmosphere-NX/Atmosphere', 'easyworld/hekate', 'easyworld/NXBoot')
 PATHS = ('atmosphere/{}/atmosphere.zip', 'hekate/{}/hekate.zip', 'nxboot/{}/gui.zip')
 NAMES = ('Atmosphere', 'Hekate')
 MAX_CATALOG = 5120
@@ -117,6 +117,9 @@ def decode(raw):
         name = url[len(prefix):]
         require(url.startswith(prefix) and re.fullmatch(r'[A-Za-z0-9.+_-]+\.zip', name),
                 'unapproved release URL')
+        require(i != 1 or re.fullmatch(re.escape('hekate_ctcaer_' + v + '_Nyx_') +
+                                       r'[0-9]+\.[0-9]+\.[0-9]+_sc\.zip', name),
+                'expected Simplified Chinese Hekate')
         require(i != 2 or name == 'NXBoot-' + v + '-GUI.zip', 'unexpected GUI filename')
         item = dict(version=v, url=url, size=size, digest='sha256:' + digest.hex())
         if i < 2:
@@ -137,7 +140,7 @@ def advance(old, new):
         require(after['number'] > before['number'] or after == before, 'release rollback or mutation')
 
 
-def fetch(url, limit, asset=False):
+def fetch(url, limit, asset=False, api=False):
     # Callers pass only fixed catalog URLs and signed, repo-checked release URLs.
     for hop in range(2):
         parts = urlsplit(url)
@@ -147,13 +150,21 @@ def fetch(url, limit, asset=False):
             require(parts.netloc == 'release-assets.githubusercontent.com' and
                     parts.path.startswith('/github-production-release-asset/'), 'unapproved redirect')
         else:
-            require((asset and parts.netloc == 'github.com') or
+            if api:
+                endpoint = r'/releases/assets/[0-9]+' if asset else r'/releases/tags/v?[0-9.]+'
+                require(parts.netloc == 'api.github.com' and not parts.query and any(
+                    re.fullmatch('/repos/' + re.escape(repo) + endpoint, parts.path)
+                    for repo in REPOS), 'unapproved API origin')
+            else:
+                require((asset and parts.netloc == 'github.com') or
                     (not asset and url in SOURCES.values()), 'unapproved origin')
-        conn = http.client.HTTPSConnection(parts.netloc, timeout=90 if asset else 12,
+        conn = http.client.HTTPSConnection(parts.netloc, timeout=90 if hop else 15,
                                            context=ssl.create_default_context())
         try:
             target = parts.path + ('?' + parts.query if parts.query else '')
             headers = {'User-Agent': 'NXBoot-Mirror', 'Accept-Encoding': 'identity'}
+            if api and asset and not hop:
+                headers['Accept'] = 'application/octet-stream'
             if url == SOURCES['api']:
                 headers['Accept'] = 'application/vnd.github.raw+json'
             conn.request('GET', target, headers=headers)
@@ -203,6 +214,19 @@ def valid(data, item):
     return len(data) == item['size'] and hashlib.sha256(data).digest() == item['digest']
 
 
+def api_asset(item):
+    # Derive the API endpoint from the verified release URL, never from API links.
+    _, owner, repo, _, _, tag, name = urlsplit(item['url']).path.split('/')
+    base = f'https://api.github.com/repos/{owner}/{repo}/releases/'
+    release = json.loads(fetch(base + 'tags/' + tag, 2**20, api=True))
+    require(isinstance(release, dict) and release.get('tag_name') == tag and
+            isinstance(release.get('assets'), list), 'invalid release')
+    ids = [a.get('id') for a in release['assets'] if isinstance(a, dict)
+           and a.get('name') == name and a.get('size') == item['size']]
+    require(len(ids) == 1 and type(ids[0]) is int and ids[0] > 0, 'invalid asset')
+    return fetch(base + 'assets/' + str(ids[0]), item['size'], asset=True, api=True)
+
+
 def obtain(item, inbox):
     if inbox:
         path = inbox / item['name']
@@ -210,7 +234,11 @@ def obtain(item, inbox):
             path = inbox / item['path']
         data = read(path, item['size'])
     else:
-        data = fetch(item['url'], item['size'], asset=True)
+        try:
+            data = fetch(item['url'], item['size'], asset=True)
+        except (OSError, http.client.HTTPException, Invalid) as exc:
+            print('retrying {} via API ({})'.format(item['name'], type(exc).__name__), file=sys.stderr)
+            data = api_asset(item)
     require(valid(data, item), 'ZIP size or SHA-256 mismatch')
     return data
 
