@@ -76,3 +76,34 @@ EOF
 } > "$tmp/fat.c"
 cc $flags -Wno-unused-variable -Wno-unused-function "$tmp/fat.c" gui/wlanfw_parse.c -o "$tmp/fat"
 "$tmp/fat"
+# prod.keys names are lowercase; lookup must not depend on hex letter case.
+{
+cat <<'EOF'
+#include <stdio.h>
+#include <string.h>
+#include <assert.h>
+#include <stdlib.h>
+#include "wlanfw_parse.h"
+EOF
+sed -n '/^static int _hex/,/^\/\* ---- SYSTEM/{ /^\/\* ---- SYSTEM/!p; }' gui/gui_wlanfw.c
+cat <<'EOF'
+int main(void){
+    const char *body="bis_key_02 = 0000000000000000000000000000000000000000000000000000000000000000\r\n"
+                     "key_area_key_application_0f = 000102030405060708090a0b0c0d0e0f\r\n"
+                     "key_area_key_application_0a = 101112131415161718191a1b1c1d1e1f\r\n"
+                     "key_area_key_application_0d = 0011\r\n";
+    u8 key[16];
+    assert(!_key(body,"key_area_key_application_0F",key,16));
+    assert(key[0]==0 && key[15]==0x0f);
+    assert(!_key(body,"key_area_key_application_0f",key,16));
+    assert(key[0]==0 && key[15]==0x0f);
+    assert(!_key(body,"key_area_key_application_0A",key,16));
+    assert(key[0]==0x10 && key[15]==0x1f);
+    assert(_key(body,"key_area_key_application_0e",key,16));
+    assert(_key(body,"key_area_key_application_0D",key,16));
+    puts("PASS prod.keys lookup accepts lowercase and uppercase key names");
+}
+EOF
+} > "$tmp/key.c"
+cc $flags -Wno-unused-variable -Wno-unused-function "$tmp/key.c" gui/wlanfw_parse.c -o "$tmp/key"
+"$tmp/key"

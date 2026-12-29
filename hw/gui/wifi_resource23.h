@@ -25,8 +25,8 @@ static const wifi_detail23_t resource_details23[]={
     {"No local prod.keys or cache", "W04-13","读取本地文件","未找到本地文件"},
     {"Cannot read local prod.keys", "W04-14","读取本地文件","无法读取本地文件"},
     {"Local key file read failed", "W04-15","读取本地文件","读取本地文件失败"},
-    {"prod.keys has no bis_key_02", "W04-16","读取本地文件","本地文件缺少所需项"},
-    {"prod.keys has no header_key", "W04-17","读取本地文件","本地文件缺少所需项"},
+    {"prod.keys has no bis_key_02", "W04-16","读取本地文件","未能读取本地文件所需项"},
+    {"prod.keys has no header_key", "W04-17","读取本地文件","未能读取本地文件所需项"},
     {"wlan NCA: odd ExeFS layout", "W04-18","读取 ExeFS","ExeFS 格式异常"},
     {"security engine: key area", "W04-19","读取 ExeFS","系统资源处理失败"},
     {"cannot read the ExeFS", "W04-20","读取 ExeFS","无法读取 ExeFS"},
@@ -39,7 +39,7 @@ static const wifi_detail23_t resource_details23[]={
     {"no 4356a3-roml version string", "W04-27","识别无线固件","未找到固件版本"},
     {"NCAs, none decoded", "W04-28","查找无线文件","未能识别系统文件"},
     {"no wlan NCA", "W04-29","查找无线文件","未找到无线文件"},
-    {"prod.keys has no key_area_key_[redacted]", "W04-30","读取本地文件","本地文件缺少所需项"}
+    {"prod.keys has no key_area_key_[redacted]", "W04-30","读取本地文件","未能读取本地文件所需项"}
 };
 #define RESOURCE_COUNT23 (sizeof resource_details23 / sizeof resource_details23[0])
 

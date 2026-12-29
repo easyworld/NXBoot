@@ -79,7 +79,21 @@ static int _hex(char c)
     return -1;
 }
 
-/* `name = hex` on a line of its own; 0 when found with `len` bytes. */
+static char _lower(char c)
+{
+    return (c >= 'A' && c <= 'Z') ? (char)(c - 'A' + 'a') : c;
+}
+
+static int _key_name(const char *s, const char *name, u32 n)
+{
+    for (u32 i = 0; i < n; i++)
+        if (_lower(s[i]) != _lower(name[i]))
+            return 0;
+    return 1;
+}
+
+/* `name = hex` on a line of its own, the name matched without regard to
+ * case; 0 when found with `len` bytes. */
 static int _key(const char *body, const char *name, u8 *out, u32 len)
 {
     u32 nl = strlen(name);
@@ -87,7 +101,7 @@ static int _key(const char *body, const char *name, u8 *out, u32 len)
         const char *s = p;
         while (*s == ' ' || *s == '\t')
             s++;
-        if (!strncmp(s, name, nl) &&
+        if (_key_name(s, name, nl) &&
             (s[nl] == ' ' || s[nl] == '\t' || s[nl] == '=')) {
             const char *q = s + nl;
             while (*q == ' ' || *q == '\t')
@@ -673,6 +687,9 @@ int wlanfw_extract(wlanfw_t *out, char *why, u32 why_len,
         u32 rev = n->ni.key_gen ? n->ni.key_gen - 1u : 0u;
         char kn[48];
         s_printf(kn, "key_area_key_%s_%02x", s_kak_kind[n->ni.kak_index], rev);
+        /* s_printf prints hex uppercase; prod.keys names are lowercase. */
+        for (char *q = kn; *q; q++)
+            *q = _lower(*q);
         if (_key(body, kn, key, 16)) {
             s_printf(line, "prod.keys has no %s", kn);
             _fail(line);
