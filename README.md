@@ -8,7 +8,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/easyworld/NXBoot/releases"><strong>下载测试版</strong></a> ·
+  <a href="https://github.com/easyworld/NXBoot/releases"><strong>下载最新版本</strong></a> ·
   <a href="docs/features.md"><strong>功能图解</strong></a> ·
   <a href="docs/usage.md">使用指南</a> ·
   <a href="https://github.com/easyworld/NXBoot/issues">反馈问题</a>

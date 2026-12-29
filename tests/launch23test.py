@@ -79,7 +79,7 @@ static void bpmp_mmu_maintenance(int op,bool flag){}
 static void read_prefs14(void){}
 static int profile13(network13_t*n){memset(n,0,sizeof *n);return available;}
 int cache_only23(wlanfw_t*w){return 1;}
-static int stage_radio23(int c){W->component=c;return 1;}
+static int stage_radio23(unsigned c,const char **failure){*failure=NULL;W->component=c;return 1;}
 static int transfer14(int n){return 1;}
 static int seed_radio23(void){return 1;}
 static void log_silence(bool flag){}
