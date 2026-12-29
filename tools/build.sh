@@ -2,6 +2,14 @@
 # Run from any directory. Keep build products separate from the source tree.
 set -euo pipefail
 root=$(cd "$(dirname "$0")/.." && pwd)
+revision=unknown
+if [[ -e "$root/.git" ]] && head=$(git -C "$root" rev-parse --verify HEAD); then
+  revision=${head:0:12}
+  if [[ -n "$(git -C "$root" status --porcelain --untracked-files=normal)" ]]; then
+    revision+=-dirty
+  fi
+fi
+printf 'NX Boot commit=%s\n' "$revision"
 output="$root/dist"
 image=easyworld/hekate-build-env@sha256:8aedbea5d422b59f8e6cc6d7aa349e2c03402e93b0ec2316de81cc4daee7cdaa
 mkdir -p "$output"
@@ -12,6 +20,7 @@ if [[ ${OSTYPE:-} == msys* || ${OSTYPE:-} == cygwin* ]]; then
   export MSYS_NO_PATHCONV=1
 fi
 docker run --rm --network none --platform linux/amd64 \
+  -e "NXBOOT_REVISION=$revision" \
   --user "$(id -u):$(id -g)" \
   -v "$root:/bundle:ro" -v "$output:/out" \
   "$image" bash -euc '

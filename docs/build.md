@@ -27,12 +27,9 @@ dist/
 
 ## 打包与验证
 
-在构建完成后执行 `python3 -B tools/package.py`，在 `dist/` 下生成 SD 与 GUI 两个 ZIP。打包前会核对启动器显示版本、内部版本号，以及客户端和自建镜像的发布地址。以下 SHA-256 校验值适用于 0.23.3 R4 split-512 测试构建的解压文件。
+在构建完成后执行 `python3 -B tools/package.py`，在 `dist/` 下生成 SD 与 GUI 两个 ZIP。打包前会核对启动器显示版本、内部版本号，以及客户端和自建镜像的发布地址。打包同时生成 `dist/SHA256SUMS.txt`，记录实际编入 GUI 的 Git 提交号、GUI 字节数、四个 SD 文件及两个 ZIP 的 SHA-256。可运行 `(cd dist && sha256sum -c SHA256SUMS.txt)` 核对文件。
 
-| 文件 | SHA-256 |
-| --- | --- |
-| `bootloader/payloads/NXBoot.bin` | `db61400bb42852a0157bc0f90f1f96716792a5b6c2001b72f708721a4d94b69f` |
-| `nxboot/gui.bin` | `c0babe7f9797a8dd86e0fd7b8de8188d38ec63a871b12470f838070060cf9e63` |
+`tools/build.sh` 自动读取 HEAD 的前 12 位。工作区有改动时附加 `-dirty`，无 Git 元数据时写入 `unknown`。真机导出无线日志中的 `commit=` 应与清单一致。历史 R4 测试包见[诊断记录](r4-diagnostics.md)。
 
 主分支打包脚本统一使用 FAT 标记。直接运行 v0.16.0 标签中的打包脚本时，ZIP 的创建系统字段取决于运行平台，跨平台比对时请校验解压后的文件。
 

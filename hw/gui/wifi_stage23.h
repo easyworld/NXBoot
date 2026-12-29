@@ -57,7 +57,7 @@ static inline void capture_loader23(wifi_issue23_t *e,int rc,const char *why,uns
         if(end>start && end-start<=10 && !strcmp(why+end,start?" decoded":" NCAs, none decoded")){
             id=start?29:28;
         }else{
-            const char *missing="prod.keys has no key_area_key_";
+            const char *missing="prod.keys unable to read key_area_key_";
             if(n>=strlen(missing)&&!memcmp(why,missing,strlen(missing))){
                 id=30;
             }

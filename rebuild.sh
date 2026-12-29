@@ -4,6 +4,9 @@ set -euo pipefail
 export PATH=/opt/devkitpro/devkitA64/bin:$PATH
 cd /tmp
 cp -r /bundle/{hw,lw,include,library,arch,lwipopts.h,download.c,roots.h} .
+rev=${NXBOOT_REVISION:-unknown}
+if [[ $rev != unknown && ! $rev =~ ^[0-9a-f]{12}(-dirty)?$ ]]; then exit 2; fi
+printf '#define NXBOOT_REVISION "%s"\n' "$rev" > hw/gui/build_revision.h
 sed -n '/^export CC=/,/^aarch64-none-elf-ar/p' /bundle/libs.sh > compile-libs.sh
 bash compile-libs.sh
 cd hw

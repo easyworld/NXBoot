@@ -604,13 +604,13 @@ int wlanfw_extract(wlanfw_t *out, char *why, u32 why_len,
     free(raw);
 
     if (_key(body, "bis_key_02", key, 32)) {
-        _fail("prod.keys has no bis_key_02");
+        _fail("prod.keys unable to read bis_key_02");
         goto out;
     }
     se_aes_key_set(KS_BIS_CRYPT, key, 16);
     se_aes_key_set(KS_BIS_TWEAK, key + 16, 16);
     if (_key(body, "header_key", key, 32)) {
-        _fail("prod.keys has no header_key");
+        _fail("prod.keys unable to read header_key");
         goto out;
     }
     se_aes_key_set(KS_HDR_CRYPT, key, 16);
@@ -691,7 +691,7 @@ int wlanfw_extract(wlanfw_t *out, char *why, u32 why_len,
         for (char *q = kn; *q; q++)
             *q = _lower(*q);
         if (_key(body, kn, key, 16)) {
-            s_printf(line, "prod.keys has no %s", kn);
+            s_printf(line, "prod.keys unable to read %s", kn);
             _fail(line);
             goto out;
         }

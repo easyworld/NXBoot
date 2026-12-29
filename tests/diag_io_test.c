@@ -273,7 +273,11 @@ static void public_error_tests(void) {
     assert(strstr(log_buf233,"loader_rc=-2\r\nloader_error=43 NCAs, none decoded\r\n"));
     capture_loader23(&wifi_issue23,-1,"no wlan NCA in 12 decoded",128);
     assert(wifi_issue23.resource.detail==29);
-    capture_loader23(&wifi_issue23,-1,"prod.keys has no key_area_key_example_01",128);
+    capture_loader23(&wifi_issue23,-1,"prod.keys unable to read key_area_key_example_01",128);
+    assert(report_text233()<sizeof log_buf233);
+    assert(strstr(log_buf233,"commit=" NXBOOT_REVISION "\r\n"));
+    assert(strstr(log_buf233,"loader_error=prod.keys unable to read key_area_key_example_01\r\n"));
+    assert(strstr(log_buf233,"detail_code=W04-30\r\n"));
     assert(wifi_issue23.resource.detail==30 && strstr(wifi_issue23.loader_error,"key_area_key_example_01"));
     const char *unknown="new error #7: unexpected sector 123 (100%) rc=-5";
     capture_loader23(&wifi_issue23,-1,unknown,128);

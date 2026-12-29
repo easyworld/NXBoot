@@ -53,3 +53,8 @@ if __name__ == '__main__':
         raise ValueError('Unexpected GUI header or version')
     package('SD', SD)
     package('GUI', [GUI])
+    revision, = re.findall(rb'\r\ncommit=([0-9a-f]{12}(?:-dirty)?|unknown)\r\n', gui)
+    files = [*SD, *('NXBoot-' + release_version() + '-' + t + '.zip' for t in ('GUI', 'SD'))]
+    lines = ['# commit=' + revision.decode('ascii'), '# gui_bytes=' + str(len(gui))]
+    lines.extend(sha256((DIST / n).read_bytes()).hexdigest() + '  ' + n for n in files)
+    (DIST / 'SHA256SUMS.txt').write_bytes(('\n'.join(lines)+'\n').encode('ascii'))
