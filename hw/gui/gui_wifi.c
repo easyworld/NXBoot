@@ -29,8 +29,10 @@
 #include <rtc/max77620-rtc.h>
 #include "../dbgcfg.h"
 #include "gui_wlanfw.h"
+#include "wlanfw_parse.h"
 #include "../wifi_mbox.h"
 #include "wifi_timing16.h"
+#include "wifi_stage23.h"
 
 #ifdef HAVE_CPU_WIFI
 extern const unsigned char cpu_wifi_bin[];
@@ -48,6 +50,21 @@ extern const unsigned int cpu_wifi_bin_size;
 static wlanfw_t s_fw;
 static bool     s_fw_ok;
 static lv_obj_t *s_btn, *s_off, *s_log, *s_title, *s_info, *s_page;
+static lv_obj_t *s_diagnose,*s_failure;
+static bool returning23,cache_present23,cache_error23;
+static unsigned load_start23,stage_error23;
+static unsigned last_public23;
+static wifi_io23_t io_start23;
+static wifi_io23_t wifi_io_snapshot23(void){
+    const u16 *emmc=emmc_get_error_count(),*sd=sd_get_error_count();
+    return (wifi_io23_t){
+        .emmc_ready=g_emmc_ok && emmc_storage.initialized && emmc_storage.sec_cnt,
+        .sd_ready=g_sd_ok && sd_get_card_initialized() && sd_get_card_mounted(),
+        .emmc_init=emmc[EMMC_ERROR_INIT_FAIL],.emmc_rw=emmc[EMMC_ERROR_RW_FAIL],
+        .sd_init=sd[SD_ERROR_INIT_FAIL],.sd_rw=sd[SD_ERROR_RW_FAIL],
+        .retries=sd[SD_ERROR_RW_RETRY]
+    };
+}
 static bool      s_chip_up;             /* powered since last put back   */
 static lv_obj_t *s_row[ROWS_MAX], *s_row_name[ROWS_MAX], *s_row_sub[ROWS_MAX];
 /* The networks as the rows show them. A copy, not the mailbox: the next
@@ -130,7 +147,11 @@ static void _log(const char *col_hex, const char *icon, const char *text)
 
 static void _extract_step(const char *line)
 {
-    _log(GUI_HEX_HINT, ICON_INFO, line);
+    unsigned progress=public_progress23(line);
+    if(progress){
+        last_public23=progress;
+        lv_label_set_text(s_log,progress_label23(progress));
+    }
     gui_refresh_now();
 }
 
@@ -247,23 +268,123 @@ static int havefile13(const char *path){
     FILINFO f;
     return f_stat(path,&f)==FR_OK&&!(f.fattrib&AM_DIR)&&f.fsize;
 }
+static void return_to_error23(void){
+    returning23=true;
+    gui_wifi_scan();
+}
+static lv_res_t details23(lv_obj_t *btn){
+    (void)btn;
+    if(!s_running && !s_cx_up)wifi_diagnose23(return_to_error23);
+    return LV_RES_OK;
+}
+static void clear_error_view23(void){
+    lv_label_set_recolor(s_log,true);
+    if(s_failure){
+        lv_obj_del(s_failure);
+        s_failure=NULL;
+        lv_obj_set_hidden(s_page,false);
+        lv_obj_set_hidden(s_info,false);
+    }
+    gui_hide(s_diagnose,true);
+}
+static void error_steps23(const wifi_issue23_t *e){
+    static const char *const rows[]={
+        "读取 SD 卡","准备无线文件","准备驱动输入","启动处理器并识别芯片",
+        "写入并启动无线固件","初始化无线通信","搜索附近的网络"
+    };
+    unsigned stop=wifi_row23(e->code,e->step);
+    lv_obj_set_hidden(s_page,true);
+    lv_obj_set_hidden(s_info,true);
+    s_failure=gui_panel(lv_obj_get_parent(s_title),GUI_COL2_X,148,GUI_COL2_W,470);
+    for(unsigned i=0;i<sizeof rows/sizeof rows[0];i++){
+        lv_color_t color=i<stop?GUI_COL_ACCENT:i==stop?LV_COLOR_HEX(0xFFCA80):GUI_COL_HINT;
+        const char *status=i<stop?"已完成":i==stop?"在此停止":"未执行";
+        const char *row=rows[i];
+        if(i==stop && e->code==WD_RESOURCE)
+            row=public_detail23(e->resource.detail)->phase;
+        lv_obj_t *label=gui_label(s_failure,&gui_font_25,color,row);
+        lv_obj_set_pos(label,32,24+54*i);
+        label=gui_label(s_failure,&gui_font_20,color,status);
+        lv_obj_set_pos(label,635,29+54*i);
+    }
+    char note[156];
+    if(e->step||e->result)s_printf(note,"用时 %d ms     驱动阶段 %d     结果 %d",e->elapsed,e->step,e->result);
+    else s_printf(note,"用时 %d ms     离线启动不受影响",e->elapsed);
+    lv_obj_set_pos(gui_label(s_failure,&gui_font_20,GUI_COL_HINT,note),32,414);
+}
+static void present_error23(void){
+    static char line[LOADER_CAP23+512];
+    const wifi_issue23_t *e=&wifi_issue23;
+    for(unsigned i=0;i<ROWS_MAX;i++)gui_hide(s_row[i],true);
+    gui_hide(s_btn,false);
+    gui_hide(s_off,true);
+    gui_hide(s_diagnose,false);
+    const wifi_detail23_t *d=e->code==WD_RESOURCE?public_detail23(e->resource.detail):NULL;
+    if(d)s_printf(line,"%s    %s",d->code,d->reason);
+    else s_printf(line,"W%02d    %s",e->code,wifi_reason23(e->code));
+    lv_label_set_text(s_title,line);
+    const char *help=e->code==WD_EMPTY?"未找到无线缓存，也没有可用的系统无线资源。":
+        e->code==WD_PAIR||e->code==WD_IO||e->code==WD_CACHE?"请查看两个缓存文件的检测结果。":
+        e->code==WD_SD?"请检查 SD 卡。":"可在诊断页重新检测无线芯片。";
+    if(d)
+        s_printf(line,"停止阶段\n%s\n\n最后记录的进度\n%s\n\n%s\n无线驱动尚未启动。\n\n点「查看诊断」导出日志。",
+                 d->phase,progress_label23(e->resource.progress),wifi_io_status23(e->io));
+    else s_printf(line,"停止阶段\n%s\n\n%s\n\n点上方「查看诊断」可导出日志。",wifi_phase23(e->code,e->step),help);
+    if(e->loader_rc)s_printf(line+strlen(line),"\nrc=%s%d\n%s",e->loader_rc<0?"-":"",e->loader_rc<0?0u-(unsigned)e->loader_rc:(unsigned)e->loader_rc,e->loader_error);
+    lv_label_set_recolor(s_log,false);
+    lv_label_set_text(s_log,line);
+    error_steps23(e);
+    lv_group_focus_obj(s_diagnose);
+}
+static void record_failure23(unsigned code,unsigned step,unsigned result,int rc,char *why,unsigned cap){
+    wifi_issue23=(wifi_issue23_t){.code=code,.step=step,.result=result,.elapsed=get_tmr_ms()-load_start23};
+    if(rc){
+        wifi_issue23.resource.progress=last_public23;
+        capture_loader23(&wifi_issue23,rc,why,cap);
+        crypto_wipe(why,cap);
+        static char uart[LOADER_CAP23+96];
+        s_printf(uart,"gui: wifi: W%02d loader_rc=%s%d loader_error=%s\n",
+                 code,rc<0?"-":"",rc<0?0u-(unsigned)rc:(unsigned)rc,wifi_issue23.loader_error);
+        gui_uart_puts(uart);
+    }
+    if(wifi_file_stage23(code))wifi_issue23.io=wifi_io_change23(io_start23,wifi_io_snapshot23());
+    present_error23();
+}
+static void load_error23(unsigned code,unsigned step,unsigned result){
+    record_failure23(code,step,result,0,NULL,0);
+}
+/* Observe cache paths only. Preserve the distinction between a missing
+ * file and an unreadable card, even if the provider has a generic error. */
+static int cache_file23(const char *path,char *note){
+    FILINFO f;
+    FRESULT fr=f_stat(path,&f);
+    if(fr!=FR_OK)s_printf(note,"fr=%d",fr);
+    else strcpy(note,(f.fattrib&AM_DIR)?"directory":!f.fsize?"empty":"present");
+    if(fr==FR_NO_FILE||fr==FR_NO_PATH)return 0;
+    if(fr!=FR_OK){cache_error23=true;return 0;}
+    cache_present23=true;
+    return !(f.fattrib&AM_DIR)&&f.fsize;
+}
 static int preflight13(void){
     missing13=0;
+    load_start23=get_tmr_ms();
+    last_public23=0;
+    io_start23=wifi_io_snapshot23();
+    cache_present23=cache_error23=false;
+    clear_error_view23();
+    char why[224],file[4][24];
     if(!g_sd_ok||sd_mount()){
-        lv_label_set_text(s_log,"无法读取 SD 卡，请检查后重启。");return 0;
+        strcpy(why,g_sd_ok?"preflight: SD mount failed":"preflight: SD not ready");
+        record_failure23(WD_SD,0,0,-1,why,sizeof why);return 0;
     }
-    int fw=havefile13("nxboot/wlan_fw.bin"),nv=havefile13("nxboot/wlan_nvram.txt");
-    int oldfw=havefile13("hwtest/wlan_fw.bin"),oldnv=havefile13("hwtest/wlan_nvram.txt");
+    int fw=cache_file23("nxboot/wlan_fw.bin",file[0]),nv=cache_file23("nxboot/wlan_nvram.txt",file[1]);
+    int oldfw=cache_file23("hwtest/wlan_fw.bin",file[2]),oldnv=cache_file23("hwtest/wlan_nvram.txt",file[3]);
     missing13=!havefile13("switch/prod.keys");
     if(s_fw_ok||(fw&&nv)||(oldfw&&oldnv))return 1;
     if(!fw&&!nv&&!oldfw&&!oldnv&&!missing13)return 1;
-    lv_label_set_text(s_title,"无线网络不可用");
-    if(fw||nv||oldfw||oldnv)lv_label_set_text(s_log,missing13?
-       "无线固件缓存不完整，且未找到\nSD:/switch/prod.keys\n\n请检查 SD:/nxboot/ 下的两个无线固件文件。":
-       "无线固件缓存不完整。\n\n请检查 SD:/nxboot/ 下的两个无线固件文件。");
-    else lv_label_set_text(s_log,
-       "未找到\nSD:/switch/prod.keys\n\n也没有可用的无线固件缓存。\n\n请检查 SD 卡。离线启动不受影响。");
-    lv_label_set_text(s_info,"SD:/nxboot/wlan_fw.bin\nSD:/nxboot/wlan_nvram.txt");
+    s_printf(why,"preflight: nxboot fw=%s nv=%s | hwtest fw=%s nv=%s | local file %s",
+             file[0],file[1],file[2],file[3],missing13?"unavailable":"present");
+    record_failure23(cache_error23?WD_IO:cache_present23?WD_PAIR:WD_EMPTY,0,0,-1,why,sizeof why);
     return 0;
 }
 static int hint_saved16;
@@ -1386,6 +1507,17 @@ static void _abort_card(const char*reason)
     lv_label_set_text(s_cx_note,reason);
 }
 
+/* A load fault is before network authentication. Never send it through
+ * saved-network retries, download completion or the installation path. */
+static void radio_failure23(unsigned code,unsigned step,unsigned rc){
+    _stop();
+    _cx_close();
+    if(s_chip_up){wifi_chip_stop();s_chip_up=false;}
+    clear_input13();
+    autoTry13=afterAuto13=0;
+    load_error23(code,step,rc);
+}
+
 static void restart_radio17(void){
     _cx_close();
     if(s_chip_up){wifi_chip_stop();s_chip_up=false;_off_sync();}
@@ -1422,6 +1554,9 @@ static void explain_join17(void){
 static void _finish(void)
 {
     bpmp_mmu_maintenance(BPMP_MMU_MAINT_CLN_INV_WAY, false);
+    unsigned issue=wifi_load_issue23(W->step,W->result);
+    if(issue){radio_failure23(issue,W->step,W->result);return;}
+    wifi_issue23=(wifi_issue23_t){0};
     char line[200];
     if (W->result == WIFI_OK) {
         if (W->join_req) {
@@ -1530,6 +1665,8 @@ static void _tick(void *param)
     }
     if (W->magic == WIFI_MBOX_MAGIC && W->step != s_last_step) {
         s_last_step = W->step;
+        if(!expert11 && !W->join_req && s_last_step<WIFI_ST_JOIN)
+            lv_label_set_text(s_log,wifi_step23(s_last_step));
         if (s_last_step > WIFI_ST_ENUM)
             _log(GUI_HEX_HINT, ICON_INFO, _step_name(s_last_step));
     }
@@ -1543,6 +1680,10 @@ static void _tick(void *param)
 
     char line[160];
     if (mb->exc_taken == CPU_MBOX_EXC) {
+        if(W->magic!=WIFI_MBOX_MAGIC||W->step<WIFI_ST_JOIN){
+            radio_failure23(WD_FAULT,W->magic==WIFI_MBOX_MAGIC?W->step:0,0);
+            return;
+        }
         /* Two lines: the name and the registers do not fit the column
          * side by side. The step name is only meaningful once the image
          * has claimed the mailbox. */
@@ -1556,6 +1697,10 @@ static void _tick(void *param)
         return;
     }
     if (now - s_last_move > WIFI_STALL_MS || now - s_t0 > (component9==WIFI_BATCH?2460000u:WIFI_CEILING_MS)) {
+        if(W->magic!=WIFI_MBOX_MAGIC||W->step<WIFI_ST_JOIN){
+            radio_failure23(WD_TIMEOUT,W->magic==WIFI_MBOX_MAGIC?W->step:0,0);
+            return;
+        }
         if (W->magic == WIFI_MBOX_MAGIC)
             s_printf(line, "stalled: %s", _step_name(W->step));
         else
@@ -1570,12 +1715,21 @@ static void _tick(void *param)
 /* ---- starting ------------------------------------------------------- */
 
 #ifdef HAVE_CPU_WIFI
-static int stage_radio23(unsigned component){
-    u32 nvlen = wlanfw_nvram_binary(s_fw.nvram, s_fw.nvram_len,
-                                    (u8 *)WIFI_NVRAM_ADDR, WIFI_NVRAM_MAX);
-    if (!nvlen || s_fw.fw_len > WIFI_FW_MAX || cpu_wifi_bin_size > WIFI_IMG_MAX) {
-        return 0;
+static int stage_radio23(unsigned component,const char **failure){
+    stage_error23=0;
+    *failure=!s_fw.fw?"firmware buffer missing":!s_fw.fw_len?"firmware empty":
+        s_fw.fw_len>WIFI_FW_MAX?"firmware exceeds staging limit":NULL;
+    if(*failure){stage_error23=WD_SIZE;return 0;}
+    if(!s_fw.nvram||!s_fw.nvram_len){
+        *failure=!s_fw.nvram?"NVRAM buffer missing":"NVRAM empty";
+        stage_error23=WD_CONFIG;return 0;
     }
+    if(cpu_wifi_bin_size>WIFI_IMG_MAX){
+        *failure="driver image exceeds staging limit";stage_error23=WD_IMAGE;return 0;
+    }
+    u32 nvlen=wlanfw_nvram_detail(s_fw.nvram,s_fw.nvram_len,
+                                  (u8 *)WIFI_NVRAM_ADDR,WIFI_NVRAM_MAX,failure);
+    if(!nvlen){stage_error23=WD_CONFIG;return 0;}
     memcpy((void *)WIFI_FW_ADDR, s_fw.fw, s_fw.fw_len);
     W->component=component;W->floor10=latest10(4);
     W->fw_len = s_fw.fw_len;
@@ -1596,7 +1750,8 @@ static int seed_radio23(void){
 static void _run(void)
 {
     if(!autoTry13||(!retry15&&!candidate23))start_us16=get_tmr_us();
-    char why[128];
+    static char why[LOADER_CAP23];
+    why[0]=0;
     _cx_close();stored13=clockFlags13=hint_saved16=0;
     /* Clear stale results before any early return that may call _stop. */
     memset((void *)W,0,sizeof(wifi_mbox_t));
@@ -1611,35 +1766,34 @@ static void _run(void)
     gui_refresh_now();
 
 #ifndef HAVE_CPU_WIFI
-    clear_input13();_log(GUI_HEX_FAIL, ICON_FAIL, "no CPU0 Wi-Fi image in build");
-    gui_hide(s_btn, false);
+    clear_input13();load_error23(WD_IMAGE,0,0);
     return;
 #else
     if (!s_fw_ok) {
+        lv_label_set_text(s_log,"正在准备无线文件...");
+        gui_refresh_now();
         gui_input_hold(true);
         int r = wlanfw_extract(&s_fw, why, sizeof(why), _extract_step);
+        if(!r)crypto_wipe(why,sizeof why);
         gui_input_hold(false);
         if (r) {
-            _log(GUI_HEX_FAIL, ICON_FAIL, why);
-            lv_label_set_text(s_title, "#" GUI_HEX_FAIL " " ICON_WIFI "#  No firmware");
-            gui_hide(s_btn, false);
-            lv_label_set_text(s_title,"无线网络不可用");
-            lv_label_set_text(s_log,r==-2?"未找到 SD:/switch/prod.keys，也没有可用的无线固件缓存。":
-                strstr(why,"cache")?"无线固件缓存不完整或损坏。请检查 SD:/nxboot/ 中的两个文件。":
-                strstr(why,"prod.keys")?"无法使用 SD:/switch/prod.keys，请检查文件。":
-                "无线固件加载失败，请检查 SD 卡。");
+            unsigned code=cache_error23?WD_IO:cache_present23?WD_CACHE:WD_RESOURCE;
+            record_failure23(code,0,0,r,why,sizeof why);
             clear_input13();
             return;
         }
         s_fw_ok = true;
+        lv_label_set_text(s_log,"正在准备无线驱动...");
     }
     char line[160];
     s_printf(line, "%s, %d bytes", s_fw.source, s_fw.fw_len);
     _log(GUI_HEX_OK, ICON_OK, line);
 
     /* Stage the inputs, the NVRAM in the chip's binary form. */
-    if(!stage_radio23(component9)){
-        clear_input13();_log(GUI_HEX_FAIL,ICON_FAIL,"无线文件无法载入");gui_hide(s_btn,false);return;
+    const char *failure=NULL;
+    if(!stage_radio23(component9,&failure)){
+        strcpy(why,failure?failure:"radio staging failed");
+        clear_input13();record_failure23(stage_error23,0,0,-1,why,sizeof why);return;
     }
     W->install=nx_install;W->installed=nx_installed;
     /* Select this automatic candidate, an explicit manual join, or a scan. */
@@ -1709,9 +1863,7 @@ static void _run(void)
     s_chip_up = true;
     _off_sync();
     if (err) {
-        _log(GUI_HEX_FAIL, ICON_FAIL, err);
-        lv_label_set_text(s_title, "#" GUI_HEX_FAIL " " ICON_WIFI "#  搜索失败");
-        _abort_card(err);
+        radio_failure23(g_wifi_brought_up?WD_CPU:WD_POWER,0,0);
         return;
     }
     s_running = true;
@@ -1719,7 +1871,7 @@ static void _run(void)
     s_hb = s_stub_hb = 0;
     s_last_step = 0;
     s_task = lv_task_create(_tick, WIFI_TICK_MS, LV_TASK_PRIO_MID, NULL);
-    if(!s_task)_abort_card("Wi-Fi task unavailable.");
+    if(!s_task)radio_failure23(WD_TASK,0,0);
 #endif
 }
 
@@ -1768,12 +1920,16 @@ static void _leave(void)
 
 void gui_wifi_scan(void)
 {
+    s_failure=NULL;
     if(component9!=WIFI_BATCH)batch_elapsed23=0;
     lv_obj_t *win = gui_named_window(setup_wifi23?ICON_WIFI " 连接 Wi-Fi":component9==5?ICON_WIFI " 测试自定义源":component9==WIFI_BATCH?ICON_WIFI " 一键更新":component9==2?ICON_WIFI " 检查更新":nx_install?(component9==3?ICON_WIFI " 更新 NX Boot":component9?ICON_WIFI " 更新 Hekate":ICON_WIFI " 更新 Atmosphere"):ICON_WIFI " 下载文件",ICON_LEFT " 返回");
     gui_set_back(wifi_back11);
     gui_on_leave(_leave);
     s_btn = gui_win_btn(win, ICON_REFRESH " 搜索网络", _act_scan);
     s_off = gui_win_btn(win, ICON_POWER " 断开", _act_off);
+    s_diagnose=gui_win_btn(win, ICON_WRENCH " 查看诊断", details23);
+    lv_obj_align(s_diagnose,s_off,LV_ALIGN_IN_RIGHT_MID,0,0);
+    gui_hide(s_diagnose,true);
     _off_sync();                /* nothing is running yet */
 
     s_logbuf[0] = 0;        /* the last visit's steps are not this one's */
@@ -1814,6 +1970,11 @@ void gui_wifi_scan(void)
     s_task = NULL;
     retry15=autoTry13=afterAuto13=wantSave13=0;
     s_pick_ready=false;
+    _view_forget();
+    if(returning23){
+        returning23=false;
+        if(wifi_issue23.code){present_error23();return;}
+    }
     read_prefs14();
     if(!preflight13())return;
     network13_t n;

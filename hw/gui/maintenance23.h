@@ -2,6 +2,7 @@
  * globs or user-supplied file names. Verify every item again after consent. */
 #ifndef MAINTENANCE_TEST23
 #include "cat10.h"
+#include "health23.h"
 #endif
 typedef struct {
     char path[64];
@@ -202,13 +203,13 @@ static void device_page23(void){
     else strcpy(line,"未知");
     meter23(w,0,4,"芯片与主板温度",line);
     int full=0,design=0,charge=0,temp=0,volt=0;
-    int capacity=!max17050_get_property(MAX17050_FullCAP,&full)&&full>0&&full<10000&&
-        !max17050_get_property(MAX17050_DesignCap,&design)&&design>0&&design<10000;
-    if(capacity)s_printf(line,"%d%%",full*100/design);else strcpy(line,"未知");
-    meter23(w,1,0,"电池健康估算",line);
-    if(capacity)s_printf(line,"%d / %d mAh",full,design);else strcpy(line,"未知");
+    if(max17050_get_property(MAX17050_FullCAP,&full))full=0;
+    if(max17050_get_property(MAX17050_DesignCap,&design))design=0;
+    char health[32];
+    battery_text23(full,design,health,line);
+    meter23(w,1,0,"电池健康估算",health);
     meter23(w,1,1,"满充与设计容量",line);
-    if(!max17050_get_property(MAX17050_RepCap,&charge)&&charge>=0&&charge<10000&&capacity)
+    if(!max17050_get_property(MAX17050_RepCap,&charge)&&charge>=0&&charge<10000&&capacity_valid23(full))
         s_printf(line,"%d mAh",charge);else strcpy(line,"未知");
     meter23(w,1,2,"剩余电量",line);
     if(!max17050_get_property(MAX17050_TEMP,&temp)&&temp>0&&temp<1000)
@@ -223,7 +224,8 @@ static void device_page23(void){
     gui_refresh_now();
     card_space23(line);
     actions[0]=row11(w,52,442,1176,ICON_SDCARD,"SD 卡管理",line,BLUE8,storage_open23);
-    footer8(w,"电池健康按满充与设计容量估算。SD 卡容量以当前文件系统为准。");
+    battery_note23(full,design,line);
+    footer8(w,line);
     lv_group_focus_obj(actions[0]);
 }
 #endif

@@ -26,7 +26,8 @@ static int begin_notice23(void){
     if(!ok||!s_fw_ok){crypto_wipe(&n,sizeof n);return -1;}
     memset((void*)W,0,sizeof *W);
     /* Component 2 exits immediately after verified catalog download. */
-    if(!stage_radio23(2)||!transfer14(0)||!seed_radio23()){
+    const char *stage_failure=NULL;
+    if(!stage_radio23(2,&stage_failure)||!transfer14(0)||!seed_radio23()){
         crypto_wipe(&n,sizeof n);crypto_wipe((void*)W,sizeof *W);return -1;
     }
     W->retry_count=0;W->connect_timeout=4;

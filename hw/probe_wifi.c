@@ -1709,6 +1709,13 @@ static void _wifi_soak(void)
  * order. Re-running this page on its own from the pager would not, so it
  * brings the SoC side up first when it finds it has not been done, with the
  * output suppressed so the page still fits. */
+/* Single enumeration for the launcher. The full health check still runs
+ * the configured number of soak cycles. */
+void probe_wifi_link_once23(void)
+{
+    (void)_wifi_link_cycle();
+}
+
 void probe_wifi_link(void)
 {
     HEADER("[Wi-Fi radio - PCIe link and endpoint]");

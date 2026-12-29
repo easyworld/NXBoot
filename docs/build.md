@@ -27,14 +27,12 @@ dist/
 
 ## 打包与验证
 
-在构建完成后执行 `python3 -B tools/package.py`，在 `dist/` 下生成 SD 与 GUI 两个 ZIP。打包前会核对启动器显示版本、内部版本号，以及客户端和自建镜像的发布地址。以下 SHA-256 校验值适用于 v0.23.2 测试构建。
+在构建完成后执行 `python3 -B tools/package.py`，在 `dist/` 下生成 SD 与 GUI 两个 ZIP。打包前会核对启动器显示版本、内部版本号，以及客户端和自建镜像的发布地址。以下 SHA-256 校验值适用于 0.23.3 R4 split-512 测试构建的解压文件。
 
 | 文件 | SHA-256 |
 | --- | --- |
-| `bootloader/payloads/NXBoot.bin` | `b6291933094b6d9ff2e02e05807670fa602293d01c5ddbc927a7ceda53844cf5` |
-| `nxboot/gui.bin` | `622dd6b0b65cb3cbb99bf513db4ed71bf5845e9cf50d69f4f84764f520165fbf` |
-| `NXBoot-0.23.2-SD.zip` | `f38a43fb443c5922e92f6e2a0d2dc82ce1e11e753795a36af7b214a3970df0f4` |
-| `NXBoot-0.23.2-GUI.zip` | `5a0deeab35f4b85c0c2d76e7fbc0f2a5b564a098ab37be4026a57df968a7e3a6` |
+| `bootloader/payloads/NXBoot.bin` | `db61400bb42852a0157bc0f90f1f96716792a5b6c2001b72f708721a4d94b69f` |
+| `nxboot/gui.bin` | `c0babe7f9797a8dd86e0fd7b8de8188d38ec63a871b12470f838070060cf9e63` |
 
 主分支打包脚本统一使用 FAT 标记。直接运行 v0.16.0 标签中的打包脚本时，ZIP 的创建系统字段取决于运行平台，跨平台比对时请校验解压后的文件。
 
@@ -61,6 +59,8 @@ python3 -B tests/press23test.py
 python3 -B tests/wizard23test.py
 python3 -B tests/networks23test.py
 python3 -B tests/maintenance23test.py
+python3 -B tests/health23test.py
+sh tests/test_io.sh
 python3 -B tests/batch23test.py
 gcc -O2 -DNET_HOST -fsanitize=undefined -fno-sanitize-recover=all \
   hw/host_tools/test_net.c hw/cpu_wifi/net.c -o /tmp/nxboot-test-net

@@ -235,6 +235,7 @@ void probe_audio_clocks(void);
 void probe_audio_beep(void);
 void probe_wifi_pcie(void);
 void probe_wifi_link(void);
+void probe_wifi_link_once23(void);
 void probe_display(void);
 void probe_backlight(void);
 void probe_touch(void);

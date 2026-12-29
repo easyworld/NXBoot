@@ -178,6 +178,14 @@ static lv_res_t preview_repair23(lv_obj_t*b){
     static const char*opts[]={"\221取消","\221补全",""};
     gui_mbox(note,opts,confirm_repair23);return LV_RES_OK;
 }
+static int focus_wireless23;
+int wifi_diagnostic_write23(void){ return recovery>=0 && !rescue_boot23(); }
+static lv_res_t open_wireless23(lv_obj_t *btn){
+    (void)btn;
+    focus_wireless23=1;
+    wifi_diagnose23(diagnose_page23);
+    return LV_RES_OK;
+}
 static void diagnose_page23(void){
     read_versions();
     lv_obj_t*w=page8("诊断与修复",0);gui_set_back(advanced11);
@@ -199,6 +207,7 @@ static void diagnose_page23(void){
     lv_obj_t*repair=row11(w,52,399,576,ICON_WRENCH,"补全启动项",add?"预览新增项目，确认后写入":"查看是否可以安全补全",add?GOLD8:DIM8,preview_repair23);
     actions[0]=row11(w,652,399,576,ICON_HOME,"打开 Hekate","检查虚拟系统和启动设置",BLUE8,ask);
     if(nt)gui_win_btn(w,ICON_SDCARD "  虚拟系统详情",detail_page11);
+    lv_obj_t *wireless=gui_win_btn(w,ICON_WIFI "  无线诊断",open_wireless23);
     footer8(w,config13==1?"配置格式异常，请先检查 bootloader/hekate_ipl.ini。":
         !hkver||!ams?"有组件未识别，请在单项维护中检查或重新安装。":
         add?"缺少启动项。补全后仍需通过兼容性检查。":
@@ -216,6 +225,7 @@ static void diagnose_page23(void){
         }
         repair_result23=0;
     }
-    lv_group_focus_obj(!hkver||!ams?install:add?repair:update);
+    lv_group_focus_obj(focus_wireless23?wireless:!hkver||!ams?install:add?repair:update);
+    focus_wireless23=0;
 }
 #endif

@@ -360,7 +360,7 @@ GUI_OBJS = \
     gui_main.o launcher.o db9.o monocypher.o monocypher-ed25519.o updateself.o updatehk.o update7.o miniz_tinfl.o ini.o gui_theme.o gui_home.o gui_custom.o gui_tests.o gui_stick.o \
     gui_jcwire.o gui_jcattach.o gui_bt.o gui_btscreen.o gui_push.o gui_jcmotion.o gui_jcir.o gui_screen.o gui_shot.o gui_dock.o gui_gamecard.o gui_lockpick.o gui_dbg.o usbser.o usbser_xusb.o usbser_usb2.o usbpd.o dpout.o gui_ram.o \
     gui_run.o gui_results.o gui_text.o gui_clock.o \
-    gui_wifi.o psk13.o gui_wlanfw.o wlanfw_parse.o lz4.o \
+    gui_wifi.o wifi_diag23.o psk13.o gui_wlanfw.o wlanfw_parse.o lz4.o \
     gui_fonts.o gui_fonts_blob.o zh11.o
 
 GUI_OBJS := $(addprefix $(GUI_DIR)/,$(GUI_OBJS))

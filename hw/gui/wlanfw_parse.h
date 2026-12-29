@@ -103,4 +103,12 @@ int wlanfw_locate(const u8 *d, u32 n, wlan_blobs_t *b);
 /* brcmf_fw_nvram_strip, see gui_wlanfw.h. */
 u32 wlanfw_nvram_binary(const u8 *txt, u32 len, u8 *out, u32 cap);
 
+int pfs0_find_detail(const u8 *h, u32 avail, const char *name,
+              u64 *off, u64 *size, u32 *need, const char **why);
+
+int nso_data_segment_detail(const u8 *h, nso_seg_t *seg, const char **why);
+
+int wlanfw_locate_detail(const u8 *d, u32 n, wlan_blobs_t *b, const char **why);
+
+u32 wlanfw_nvram_detail(const u8 *d,u32 n,u8 *out,u32 cap,const char **why);
 #endif

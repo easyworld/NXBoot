@@ -149,52 +149,68 @@ int nca_parse(const u8 *h, nca_info_t *ni)
 
 /* ---- PFS0 ------------------------------------------------------------- */
 
-int pfs0_find(const u8 *h, u32 avail, const char *name,
-              u64 *off, u64 *size, u32 *need)
+/* Preserve the original parser return codes for existing callers. */
+#define FORMAT_ERR(rc,msg) (why ? (*why=(msg), (rc)) : (rc))
+int pfs0_find_detail(const u8 *h, u32 avail, const char *name,
+              u64 *off, u64 *size, u32 *need, const char **why)
 {
+    if (why) *why = 0;
     if (avail < 0x10)
-        return *need = 0x10, 1;
+        return *need = 0x10, FORMAT_ERR(1,"PFS0 fixed header truncated");
     if (h[0] != 'P' || h[1] != 'F' || h[2] != 'S' || h[3] != '0')
-        return -1;
+        return FORMAT_ERR(-1,"PFS0 magic mismatch");
     u32 n = rd32le(h + 4), strtab = rd32le(h + 8);
-    if (n == 0 || n > 64 || strtab > 0x4000)
-        return -1;
+    if (!n) return FORMAT_ERR(-1,"PFS0 empty file table");
+    if (n > 64) return FORMAT_ERR(-1,"PFS0 file count exceeds limit");
+    if (strtab > 0x4000) return FORMAT_ERR(-1,"PFS0 string table exceeds limit");
     u32 hdr = 0x10 + n * 0x18 + strtab;
     if (avail < hdr)
-        return *need = hdr, 1;
+        return *need = hdr, FORMAT_ERR(1,"PFS0 file table exceeds read buffer");
+    int bad_offset=0;
     const char *names = (const char *)h + 0x10 + n * 0x18;
     for (u32 i = 0; i < n; i++) {
         const u8 *e = h + 0x10 + i * 0x18;
         u32 no = rd32le(e + 16);
-        if (no >= strtab)
-            continue;
+        if (no >= strtab){ bad_offset=1; continue; }
         if (str_ieq(names + no, name)) {
             *off = hdr + rd64le(e);
             *size = rd64le(e + 8);
             return 0;
         }
     }
-    return -1;
+    return FORMAT_ERR(-1,bad_offset?"PFS0 invalid filename offset":"PFS0 requested file missing");
+}
+
+int pfs0_find(const u8 *h, u32 avail, const char *name,
+              u64 *off, u64 *size, u32 *need)
+{
+    return pfs0_find_detail(h, avail, name, off, size, need, 0);
 }
 
 /* ---- NSO -------------------------------------------------------------- */
 
-int nso_data_segment(const u8 *h, nso_seg_t *seg)
+int nso_data_segment_detail(const u8 *h, nso_seg_t *seg, const char **why)
 {
+    if (why) *why = 0;
     if (h[0] != 'N' || h[1] != 'S' || h[2] != 'O' || h[3] != '0')
-        return -1;
+        return FORMAT_ERR(-1,"main: NSO magic mismatch");
     u32 flags = rd32le(h + 0x0C);
     seg->file_off = rd32le(h + 0x30);
     seg->size = rd32le(h + 0x38);
     seg->comp_size = rd32le(h + 0x68);
     seg->compressed = (flags & 0x4u) != 0;
-    if (!seg->size || seg->size > 0x01000000u)
-        return -1;
+    if (!seg->size) return FORMAT_ERR(-1,"main: size is zero");
+    if (seg->size > 0x01000000u) return FORMAT_ERR(-1,"main: size exceeds limit");
     if (!seg->compressed)
         seg->comp_size = seg->size;
-    if (!seg->comp_size || seg->comp_size > 0x01000000u)
-        return -1;
+    if (!seg->comp_size) return FORMAT_ERR(-1,"main: comp_size is zero");
+    if (seg->comp_size > 0x01000000u) return FORMAT_ERR(-1,"main: comp_size exceeds limit");
     return 0;
+}
+
+int nso_data_segment(const u8 *h, nso_seg_t *seg)
+{
+    return nso_data_segment_detail(h, seg, 0);
 }
 
 /* ---- the blobs --------------------------------------------------------- */
@@ -222,20 +238,21 @@ static long find_nul(const u8 *d, u32 n, u32 from)
     return -1;
 }
 
-int wlanfw_locate(const u8 *d, u32 n, wlan_blobs_t *b)
+int wlanfw_locate_detail(const u8 *d, u32 n, wlan_blobs_t *b, const char **why)
 {
+    if (why) *why = 0;
     long nv = find(d, n, 0, "NVRAMRev=");
     if (nv < 0)
-        return 1;
+        return FORMAT_ERR(1,"NVRAM marker absent");
     long nv_end = find_nul(d, n, (u32)nv);
     if (nv_end < 0)
-        return 1;
+        return FORMAT_ERR(1,"NVRAM missing terminator");
     b->nv_off = (u32)nv;
     b->nv_len = (u32)(nv_end - nv);
 
     long dbpp = find(d, n, 0, "DBPP");
     if (dbpp < 0)
-        return 2;
+        return FORMAT_ERR(2,"DBPP marker absent");
     long start = -1;
     for (long i = dbpp; i > dbpp - 1024 && i >= 0; i--)
         if (d[i] == 0) {
@@ -243,20 +260,26 @@ int wlanfw_locate(const u8 *d, u32 n, wlan_blobs_t *b)
             break;
         }
     if (start < 0)
-        return 3;
+        return FORMAT_ERR(3,"firmware start absent");
     long tail = find(d, n, (u32)start, "4356a3-roml");
     if (tail < 0)
-        return 4;
+        return FORMAT_ERR(4,"firmware version absent");
     long end = find_nul(d, n, (u32)tail);
     if (end < 0)
-        return 4;
+        return FORMAT_ERR(4,"firmware version missing terminator");
     b->fw_off = (u32)start;
     b->fw_len = (u32)(end - start);
     b->tail_off = (u32)tail;
-    if (b->fw_len < 0x20000u || b->fw_len > 0x100000u ||
-        b->nv_len < 64 || b->nv_len > 0x8000u)
-        return 5;
+    if (b->fw_len < 0x20000u) return FORMAT_ERR(5,"firmware too small");
+    if (b->fw_len > 0x100000u) return FORMAT_ERR(5,"firmware too large");
+    if (b->nv_len < 64) return FORMAT_ERR(5,"NVRAM too small");
+    if (b->nv_len > 0x8000u) return FORMAT_ERR(5,"NVRAM too large");
     return 0;
+}
+
+int wlanfw_locate(const u8 *d, u32 n, wlan_blobs_t *b)
+{
+    return wlanfw_locate_detail(d, n, b, 0);
 }
 
 /* ---- NVRAM, brcmf_fw_nvram_strip's state machine --------------------- */
@@ -284,8 +307,9 @@ static int nv_prefix(const u8 *p, const u8 *end, const char *s)
     return 1;
 }
 
-u32 wlanfw_nvram_binary(const u8 *d, u32 n, u8 *out, u32 cap)
+u32 wlanfw_nvram_detail(const u8 *d,u32 n,u8 *out,u32 cap,const char **why)
 {
+    if(why)*why=0;
     u32 pos = 0, entry = 0, o = 0;
     int st = NV_IDLE, boardrev = 0;
     const u8 *end = d + n;
@@ -323,7 +347,7 @@ u32 wlanfw_nvram_binary(const u8 *d, u32 n, u8 *out, u32 cap)
             if (!nv_char(c)) {
                 u32 l = pos - entry;
                 if (o + l + 1 >= cap)
-                    return 0;
+                    return FORMAT_ERR(0,"NVRAM: entry exceeds output capacity");
                 for (u32 i = 0; i < l; i++)
                     out[o++] = d[entry + i];
                 out[o++] = 0;
@@ -347,17 +371,17 @@ u32 wlanfw_nvram_binary(const u8 *d, u32 n, u8 *out, u32 cap)
     }
 
     if (!o)
-        return 0;
+        return FORMAT_ERR(0,"NVRAM: no valid entries");
     if (!boardrev) {
         static const char br[] = "boardrev=0xff";
         if (o + sizeof(br) >= cap)
-            return 0;
+            return FORMAT_ERR(0,"NVRAM: boardrev exceeds output capacity");
         for (u32 i = 0; i < sizeof(br); i++)     /* the NUL too */
             out[o++] = (u8)br[i];
     }
     u32 len = (o + 1 + 3) & ~3u;
     if (len + 4 > cap)
-        return 0;
+        return FORMAT_ERR(0,"NVRAM: trailer exceeds output capacity");
     while (o < len)
         out[o++] = 0;
     u32 token = len / 4;
@@ -367,4 +391,9 @@ u32 wlanfw_nvram_binary(const u8 *d, u32 n, u8 *out, u32 cap)
     out[o++] = token >> 16;
     out[o++] = token >> 24;
     return o;
+}
+
+u32 wlanfw_nvram_binary(const u8 *d, u32 n, u8 *out, u32 cap)
+{
+    return wlanfw_nvram_detail(d,n,out,cap,0);
 }

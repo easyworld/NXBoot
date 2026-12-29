@@ -37,7 +37,7 @@ unsigned component9;
 extern int self_recover(int);
 extern unsigned latest10(unsigned);
 extern void load10(void);
-#define SELFVER 0x00170200u
+#define SELFVER 0x00170300u
 static unsigned on_sd12=SELFVER;
 static int switched_gui23;
 void self_version12(unsigned v){on_sd12=v;switched_gui23=1;}
@@ -709,7 +709,7 @@ static void advanced11(void){
  tool23(w,0,1,ICON_PLAY,"启动设置","默认系统和更新提醒",MINT8,open_settings23);
  tool23(w,1,1,ICON_REFRESH,"单项更新","安装、重装或回滚",BLUE8,manage11);
  tool23(w,0,2,ICON_LIST,"其他启动工具","运行 SD 卡上的工具",MINT8,files_open8);
- tool23(w,1,2,ICON_WRENCH,"诊断与修复","检查启动问题",GOLD8,diagnose23);
+ tool23(w,1,2,ICON_WRENCH,"诊断与修复","启动检查和无线诊断",GOLD8,diagnose23);
  tool23(w,0,3,ICON_SDCARD,"虚拟系统详情","查看各系统兼容性",MINT8,detail_page11);
  tool23(w,1,3,ICON_SHIELD,"整批恢复","撤销上次一键更新",GOLD8,restore23);
  lv_obj_t*wizard=tool23(w,0,4,ICON_HOME,"设置向导","重新进行初始设置",BLUE8,welcome_open23);
@@ -736,7 +736,7 @@ void gui_launcher(void){
   }
  }else{expert11=0;component9=0;read_versions();}
  setup_run23=SETUP_NONE23;setup_wifi23=0;
- lv_obj_t*w=page8("NX Boot    /    0.23.2",1);
+ lv_obj_t*w=page8("NX Boot    /    0.23.3",1);
  gui_set_back(advanced11);
  unsigned def=0;
  const Destination23*d=preferred23();

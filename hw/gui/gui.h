@@ -177,6 +177,8 @@ extern lv_style_t gui_st_mono;
 /* ---- navigation (gui_main.c) ---- */
 
 typedef void (*gui_screen_fn_t)(void);
+void wifi_diagnose23(gui_screen_fn_t back);
+int wifi_diagnostic_write23(void);
 
 void gui_show(gui_screen_fn_t screen);   /* replace the current screen   */
 void gui_set_back(gui_screen_fn_t screen); /* where B / Close leads (home */
