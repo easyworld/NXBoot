@@ -37,7 +37,7 @@ unsigned component9;
 extern int self_recover(int);
 extern unsigned latest10(unsigned);
 extern void load10(void);
-#define SELFVER 0x00170300u
+#define SELFVER 0x00170400u
 static unsigned on_sd12=SELFVER;
 static int switched_gui23;
 void self_version12(unsigned v){on_sd12=v;switched_gui23=1;}
@@ -736,7 +736,7 @@ void gui_launcher(void){
   }
  }else{expert11=0;component9=0;read_versions();}
  setup_run23=SETUP_NONE23;setup_wifi23=0;
- lv_obj_t*w=page8("NX Boot    /    0.23.3",1);
+ lv_obj_t*w=page8("NX Boot    /    0.23.4",1);
  gui_set_back(advanced11);
  unsigned def=0;
  const Destination23*d=preferred23();

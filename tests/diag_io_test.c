@@ -241,7 +241,7 @@ static void public_error_tests(void) {
         assert(!strcmp(d->phase,phases[i]));
         assert(report_text233()<sizeof log_buf233);
         snprintf(field,sizeof field,"detail_code=W04-%02u\r\n",i);
-        assert(strstr(log_buf233,"build=0.23.3-R4\r\n") && strstr(log_buf233,field));
+        assert(strstr(log_buf233,"build=0.23.4\r\n") && strstr(log_buf233,field));
         snprintf(field,sizeof field,"phase=%s\r\nreason=%s\r\n",d->phase,d->reason);
         assert(strstr(log_buf233,field) && strstr(log_buf233,"last_public_phase=查找固件和配置"));
         assert(!strstr(log_buf233,why) && !strstr(log_buf233,"PRIVATE_CANARY"));

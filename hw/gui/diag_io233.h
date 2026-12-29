@@ -1,4 +1,4 @@
-/* NX Boot 0.23.3 diagnostic. Only fixed, non-secret SD paths are in scope. */
+/* NX Boot 0.23.4 diagnostic. Only fixed, non-secret SD paths are in scope. */
 #pragma once
 #include "build_revision.h"
 #include "wifi_stage23.h"
@@ -133,7 +133,7 @@ static void check_sd233(void){
  * identifiers, credentials, network names or addresses. */
 static unsigned report_text233(void){
     char *p=log_buf233;
-    s_printf(p,"NX Boot 0.23.3 Wi-Fi\r\nbuild=0.23.3-R4\r\ncommit=" NXBOOT_REVISION "\r\nloader_log=mask-only\r\nloader_detail=split-512\r\nmodel=%s\r\nsd=D%02d fr=%d\r\ngui_header=%s fr=%d bytes=%d\r\n",
+    s_printf(p,"NX Boot 0.23.4 Wi-Fi\r\nbuild=0.23.4\r\ncommit=" NXBOOT_REVISION "\r\nloader_log=mask-only\r\nloader_detail=split-512\r\nmodel=%s\r\nsd=D%02d fr=%d\r\ngui_header=%s fr=%d bytes=%d\r\n",
         model233[r233.hw],r233.sd,r233.fr,states[r233.gui.status],r233.gui.fr,r233.gui.bytes);
     p+=strlen(p);
     if(r233.gui_version){

@@ -32,7 +32,7 @@ _start:
 	.word __ipl_start             /* ... and where it has to be loaded   */
 	.word 0x3431584e              /* "NX14", supports path handoff      */
 	.word 0x3332584e              /* NX23, understands rescue flag */
-	.word 0x00170300              /* installed GUI version */
+	.word 0x00170400              /* installed GUI version */
 
 _gui_entry:
 	/* Stack in IRAM: hwtest.bin's own image is no longer needed. */

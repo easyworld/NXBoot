@@ -23,7 +23,7 @@ def release_version():
               and any(isinstance(t, ast.Name) and t.id == 'REPOS' for t in n.targets)]
     urls = re.findall(r'"https://github.com/(easyworld/[^/]+)/releases/download/"',
                       (ROOT / 'download.c').read_text(encoding='utf-8'))
-    if urls != [REPO] or repos[2] != REPO:
+    if urls != ['easyworld/hekate', REPO] or list(repos[1:]) != urls:
         raise ValueError('Client and mirror must use the official release repository')
     return version
 

@@ -159,7 +159,7 @@ static void tick233(void *data){
     gui_show(results233);
 }
 static void active233(void){
-    page233=gui_named_window("无线诊断  /  0.23.3 R4",ICON_LEFT "  停止");
+    page233=gui_named_window("无线诊断  /  0.23.4",ICON_LEFT "  停止");
     gui_set_back(results233);
     gui_on_leave(stop233);
     progress233=gui_label(page233,&gui_font_30,GREEN233,"正在检查缓存和无线芯片...");
@@ -218,7 +218,7 @@ static lv_res_t export233(lv_obj_t *btn){
 static void results233(void){
     const wifi_issue23_t *e=&wifi_issue23;
     static char line[LOADER_CAP23+256];
-    page233=gui_named_window("无线诊断  /  0.23.3 R4",ICON_LEFT "  返回");
+    page233=gui_named_window("无线诊断  /  0.23.4",ICON_LEFT "  返回");
     gui_set_back(back233);
     lv_obj_t *save=gui_win_btn(page233,ICON_SDCARD "  导出日志",export233);
     lv_obj_t *run=gui_win_btn(page233,ICON_WIFI "  检测芯片",action233);
