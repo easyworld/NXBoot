@@ -446,6 +446,14 @@ static void dhcp_recovery17(void){
 }
 int main(void){
  setbuf(stdout,NULL);
+ fresh();
+ settings14 cfg;unsigned keep;
+ assert(config14(&cfg)&&cfg.use&&cfg.fallback&&!strcmp(cfg.url,"https://1.15.230.234/nxboot/"));
+ assert(safe_prefix14(cfg.url)&&!safe_prefix14("https://1.15.230.235/nxboot/"));
+ strcpy((char*)original13,"[update]\nsource=github\n");
+ defaults14(&cfg);assert(parse14(&cfg,strlen((char*)original13),&keep)&&!cfg.use);
+ strcpy((char*)original13,"[update]\nsource=custom\ntoken=private\n");
+ defaults14(&cfg);assert(!parse14(&cfg,strlen((char*)original13),&keep));
  restart_before_finish();finish_paths();one_time();invalid_profile();write_failure();optout();attempts();
  hint_fields();upgrade();cache_guards();cache_faults();dhcp_recovery17();
  return 0;

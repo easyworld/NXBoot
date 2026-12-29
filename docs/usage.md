@@ -165,7 +165,7 @@ W04 表示没有可用缓存，系统未能提供无线文件。此时无线驱�
 
 | 配置项 | 值 |
 | --- | --- |
-| `[update] source` | 默认 `github`。自建源使用 `custom`。 |
+| `[update] source` | 默认使用 `custom`，地址为 `https://1.15.230.234/nxboot/`，令牌留空。可选 `github`。两种方式均使用 easyworld 的简体中文 Hekate。 |
 | `custom_url`、`token` | 自定义 HTTPS 根路径及下载令牌。参见[部署指南](self-hosting.md)。 |
 | `fallback_github` | `1` 允许正常下载回退到 GitHub，`0` 只使用自定义源。测试自定义源时始终禁用回退。 |
 | `connect_timeout`、`retry_count` | 连接超时 3 至 30 秒，重试 0 至 4 次。 |

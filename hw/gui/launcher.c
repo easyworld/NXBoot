@@ -911,7 +911,7 @@ void gui_sources14(void){
  component9=0;expert11=1;
  valid14=source_info14(prefix14,&active14,&fallback14);
  heading8(w,"选择下载源",valid14?(active14?"正在使用自定义源":"正在使用 GitHub"):"配置文件不可用");
- actions[0]=row11(w,52,152,576,ICON_SHIELD,"GitHub",active14?"默认下载源":"已选择    /    默认下载源",active14?DIM8:MINT8,pick14);
+ actions[0]=row11(w,52,152,576,ICON_SHIELD,"GitHub",active14?"GitHub Releases":"已选择    /    GitHub Releases",active14?DIM8:MINT8,pick14);
  actions[1]=row11(w,652,152,576,ICON_COGS,"自定义源",active14?"已选择    /    HTTPS":"使用自己的服务器",active14?MINT8:DIM8,pick14);
  actions[3]=row11(w,52,285,1176,ICON_SDCARD,"自定义地址",NULL,BLUE8,pick14);
  lv_obj_t*label=lv_obj_get_child(actions[3],lv_obj_get_child(actions[3],NULL));

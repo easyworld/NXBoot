@@ -122,6 +122,7 @@ static int safe_prefix14(const char *s){
  unsigned len=0;
  while(len<sizeof W->source_url&&s[len])len++;
  if(len==sizeof W->source_url||len<12||s[len-1]!='/'||strncmp(s,"https://",8))return 0;
+ if(!strcmp(s,"https://1.15.230.234/nxboot/"))return 1;
  const char *p=s+8,*start=p;
  unsigned dots=0;
  int alpha=0;
@@ -199,8 +200,12 @@ static int select12(const unsigned char *p,unsigned i){
  W->version=cat32(p);W->total=cat32(p+4);
  REQUIRE(W->version&&W->total>=65536&&W->total<=ZIP_MAX&&p[295]==0);
  const char*base=i==0?"https://github.com/Atmosphere-NX/Atmosphere/releases/download/":
-  i==1?"https://github.com/CTCaer/hekate/releases/download/":"https://github.com/easyworld/NXBoot/releases/download/";
+  i==1?"https://github.com/easyworld/hekate/releases/download/":"https://github.com/easyworld/NXBoot/releases/download/";
  REQUIRE(!memcmp(p+40,base,strlen(base)));
+ if(i==1){
+  const char *asset=(const char*)p+40;
+  REQUIRE(!strcmp(asset+strlen(asset)-7,"_sc.zip"));
+ }
  for(const unsigned char *q=p+40;*q;q++)REQUIRE(*q>32&&*q<127&&*q!='#'&&*q!='\\');
  memcpy((void*)W->digest,p+8,32);
  strcpy(origin,(const char*)p+40);
@@ -659,7 +664,7 @@ static int catalog16(int cached){
  uint32_t begin=sys_now();
  for(unsigned k=0;k<=retries14&&sys_now()<deadline12&&W->result!=WIFI_E_JOIN;){
   if(custom14){strcpy(url,W->source_url);strcat(url,"catalog.bin");}
-  else strcpy(url,"https://raw.githubusercontent.com/easyworld/NXBoot-Database/main/catalog.bin");
+  else strcpy(url,"https://raw.githubusercontent.com/easyworld/NXBoot-Database/main/catalog-sc.bin");
   failed=0;W->errline=0;
   W->catalog_retries16=calls++;
   int status=fetch();
